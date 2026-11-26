@@ -1,7 +1,7 @@
 {
  "meta": {
   "tool": "cce-code-health",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "backends": {
    "complexipy": "8.3.0",
    "lizard": "1.26.0"
@@ -10,21 +10,21 @@
   "profiles": {
    "cpp": "cpp@1"
   },
-  "config": "trial:.codehealth/config.toml",
+  "config": "f1be269fea56575a59fa1c248cede22d3e0e46e6:.codehealth/config.toml",
   "repo": "voro-ratchet",
-  "ref": "3e968d4671965332fd08858325da27274f32403b",
+  "ref": "f1be269fea56575a59fa1c248cede22d3e0e46e6",
   "schema": 1
  },
  "totals": {
-  "files": 56,
-  "functions": 655,
-  "nloc": 13320,
-  "debt": 1329.9,
-  "debt_per_kloc": 99.84,
-  "health": 6.43,
-  "functions_with_debt": 103,
-  "brain_functions": 19,
-  "file_smells": 10,
+  "files": 57,
+  "functions": 672,
+  "nloc": 13208,
+  "debt": 1191.0,
+  "debt_per_kloc": 90.17,
+  "health": 6.55,
+  "functions_with_debt": 110,
+  "brain_functions": 15,
+  "file_smells": 8,
   "errors": 0
  },
  "files": {
@@ -299,23 +299,101 @@
    "suppressions": [],
    "zone": "user"
   },
+  "examples/packed_bed_voronoi/polyhedra_vtu.hpp": {
+   "path": "examples/packed_bed_voronoi/polyhedra_vtu.hpp",
+   "nloc": 94,
+   "error": null,
+   "debt": 6.0,
+   "file_smells": [],
+   "dup_fraction": 0.0,
+   "dup_lines": 0,
+   "health": 9.0,
+   "functions": [
+    {
+     "name": "PolyhedraVtu::numCells",
+     "qualname": "examples/packed_bed_voronoi/polyhedra_vtu.hpp::PolyhedraVtu::numCells",
+     "line": 24,
+     "end_line": 24,
+     "nloc": 1,
+     "ccn": 1,
+     "nesting": 0,
+     "params": 0,
+     "captures": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "PolyhedraVtu::numPoints",
+     "qualname": "examples/packed_bed_voronoi/polyhedra_vtu.hpp::PolyhedraVtu::numPoints",
+     "line": 25,
+     "end_line": 25,
+     "nloc": 1,
+     "ccn": 1,
+     "nesting": 0,
+     "params": 0,
+     "captures": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "PolyhedraVtu::append",
+     "qualname": "examples/packed_bed_voronoi/polyhedra_vtu.hpp::PolyhedraVtu::append",
+     "line": 32,
+     "end_line": 75,
+     "nloc": 40,
+     "ccn": 15,
+     "nesting": 3,
+     "params": 4,
+     "captures": 0,
+     "debt": 5.0,
+     "debt_parts": {
+      "ccn": 5.0
+     },
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "PolyhedraVtu::write",
+     "qualname": "examples/packed_bed_voronoi/polyhedra_vtu.hpp::PolyhedraVtu::write",
+     "line": 79,
+     "end_line": 116,
+     "nloc": 38,
+     "ccn": 11,
+     "nesting": 1,
+     "params": 2,
+     "captures": 0,
+     "debt": 1.0,
+     "debt_parts": {
+      "ccn": 1.0
+     },
+     "brain": false,
+     "zone": "host"
+    }
+   ],
+   "classes": [],
+   "max_lcom4": null,
+   "suppressions": [],
+   "zone": "host"
+  },
   "examples/packed_bed_voronoi/pore_mesh_stages.cpp": {
    "path": "examples/packed_bed_voronoi/pore_mesh_stages.cpp",
-   "nloc": 329,
+   "nloc": 208,
    "error": null,
-   "debt": 58.1,
-   "file_smells": [
-    "duplication"
-   ],
-   "dup_fraction": 0.283,
-   "dup_lines": 93,
-   "health": 6.1,
+   "debt": 14.0,
+   "file_smells": [],
+   "dup_fraction": 0.0,
+   "dup_lines": 0,
+   "health": 8.7,
    "functions": [
     {
      "name": "SdfSpheres::eval",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::SdfSpheres::eval",
-     "line": 42,
-     "end_line": 53,
+     "line": 43,
+     "end_line": 54,
      "nloc": 12,
      "ccn": 3,
      "nesting": 2,
@@ -329,8 +407,8 @@
     {
      "name": "SdfSpheres::gradH",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::SdfSpheres::gradH",
-     "line": 54,
-     "end_line": 54,
+     "line": 55,
+     "end_line": 55,
      "nloc": 1,
      "ccn": 1,
      "nesting": 0,
@@ -344,8 +422,8 @@
     {
      "name": "hostSdf",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::hostSdf",
-     "line": 57,
-     "end_line": 68,
+     "line": 58,
+     "end_line": 69,
      "nloc": 12,
      "ccn": 2,
      "nesting": 1,
@@ -361,8 +439,8 @@
     {
      "name": "vrefOf",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::vrefOf",
-     "line": 72,
-     "end_line": 75,
+     "line": 73,
+     "end_line": 76,
      "nloc": 4,
      "ccn": 1,
      "nesting": 0,
@@ -374,18 +452,19 @@
      "zone": "user"
     },
     {
-     "name": "faceOrderedIdx",
-     "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::faceOrderedIdx",
-     "line": 79,
-     "end_line": 135,
-     "nloc": 57,
-     "ccn": 20,
+     "name": "buildSeedCell",
+     "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::buildSeedCell",
+     "line": 80,
+     "end_line": 110,
+     "nloc": 31,
+     "ccn": 16,
      "nesting": 2,
-     "params": 3,
+     "params": 7,
      "captures": 0,
-     "debt": 10.0,
+     "debt": 8.0,
      "debt_parts": {
-      "ccn": 10.0
+      "ccn": 6.0,
+      "params": 2.0
      },
      "brain": false,
      "zone": "user"
@@ -393,27 +472,25 @@
     {
      "name": "writeVtu",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::writeVtu",
-     "line": 139,
-     "end_line": 263,
-     "nloc": 121,
-     "ccn": 47,
-     "nesting": 3,
+     "line": 114,
+     "end_line": 140,
+     "nloc": 25,
+     "ccn": 10,
+     "nesting": 2,
      "params": 6,
      "captures": 0,
-     "debt": 43.1,
+     "debt": 1.0,
      "debt_parts": {
-      "ccn": 37.0,
-      "nloc": 5.1,
       "params": 1.0
      },
-     "brain": true,
+     "brain": false,
      "zone": "user"
     },
     {
      "name": "seedPoints",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::seedPoints",
-     "line": 266,
-     "end_line": 283,
+     "line": 143,
+     "end_line": 160,
      "nloc": 18,
      "ccn": 5,
      "nesting": 3,
@@ -429,8 +506,8 @@
     {
      "name": "prune",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::prune",
-     "line": 286,
-     "end_line": 311,
+     "line": 163,
+     "end_line": 188,
      "nloc": 26,
      "ccn": 8,
      "nesting": 2,
@@ -444,8 +521,8 @@
     {
      "name": "main",
      "qualname": "examples/packed_bed_voronoi/pore_mesh_stages.cpp::main",
-     "line": 315,
-     "end_line": 384,
+     "line": 192,
+     "end_line": 261,
      "nloc": 58,
      "ccn": 9,
      "nesting": 1,
@@ -464,21 +541,19 @@
   },
   "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp": {
    "path": "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp",
-   "nloc": 222,
+   "nloc": 98,
    "error": null,
-   "debt": 40.7,
-   "file_smells": [
-    "duplication"
-   ],
-   "dup_fraction": 0.419,
-   "dup_lines": 93,
-   "health": 6.7,
+   "debt": 3.0,
+   "file_smells": [],
+   "dup_fraction": 0.0,
+   "dup_lines": 0,
+   "health": 9.8,
    "functions": [
     {
      "name": "SdfSpheres::eval",
      "qualname": "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp::SdfSpheres::eval",
-     "line": 38,
-     "end_line": 46,
+     "line": 39,
+     "end_line": 47,
      "nloc": 9,
      "ccn": 3,
      "nesting": 2,
@@ -492,8 +567,8 @@
     {
      "name": "SdfSpheres::gradH",
      "qualname": "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp::SdfSpheres::gradH",
-     "line": 47,
-     "end_line": 47,
+     "line": 48,
+     "end_line": 48,
      "nloc": 1,
      "ccn": 1,
      "nesting": 0,
@@ -505,18 +580,18 @@
      "zone": "user"
     },
     {
-     "name": "faceOrderedIdx",
-     "qualname": "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp::faceOrderedIdx",
-     "line": 54,
-     "end_line": 110,
-     "nloc": 57,
-     "ccn": 20,
+     "name": "buildSeedCell",
+     "qualname": "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp::buildSeedCell",
+     "line": 53,
+     "end_line": 80,
+     "nloc": 28,
+     "ccn": 5,
      "nesting": 2,
-     "params": 3,
+     "params": 8,
      "captures": 0,
-     "debt": 10.0,
+     "debt": 3.0,
      "debt_parts": {
-      "ccn": 10.0
+      "params": 3.0
      },
      "brain": false,
      "zone": "user"
@@ -524,19 +599,16 @@
     {
      "name": "main",
      "qualname": "examples/packed_bed_voronoi/sdf_voronoi_vtu.cpp::main",
-     "line": 114,
-     "end_line": 265,
-     "nloc": 137,
-     "ccn": 34,
-     "nesting": 3,
+     "line": 84,
+     "end_line": 128,
+     "nloc": 41,
+     "ccn": 9,
+     "nesting": 2,
      "params": 2,
      "captures": 0,
-     "debt": 30.7,
-     "debt_parts": {
-      "ccn": 24.0,
-      "nloc": 6.7
-     },
-     "brain": true,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
      "zone": "user"
     }
    ],
@@ -554,8 +626,8 @@
     "large_file",
     "duplication"
    ],
-   "dup_fraction": 0.17,
-   "dup_lines": 313,
+   "dup_fraction": 0.164,
+   "dup_lines": 302,
    "health": 1.0,
    "functions": [
     {
@@ -8767,13 +8839,13 @@
   },
   "packaging/voro_pore_mesh.py": {
    "path": "packaging/voro_pore_mesh.py",
-   "nloc": 174,
+   "nloc": 205,
    "error": null,
-   "debt": 63.7,
+   "debt": 26.0,
    "file_smells": [],
    "dup_fraction": 0.0,
    "dup_lines": 0,
-   "health": 7.0,
+   "health": 8.7,
    "functions": [
     {
      "name": "_cubic_extent",
@@ -8797,22 +8869,153 @@
      "name": "redistribute_pore_mesh",
      "qualname": "packaging/voro_pore_mesh.py::redistribute_pore_mesh",
      "line": 59,
-     "end_line": 232,
-     "nloc": 137,
-     "cognitive": 52,
-     "nesting": 4,
-     "bumps": 3,
+     "end_line": 139,
+     "nloc": 59,
+     "cognitive": 21,
+     "nesting": 2,
+     "bumps": 1,
      "params": 19,
      "boolops": 2,
-     "debt": 62.7,
+     "debt": 20.0,
      "debt_parts": {
-      "cognitive": 37.0,
-      "nloc": 6.7,
-      "nesting": 3.0,
-      "bumps": 2.0,
+      "cognitive": 6.0,
       "params": 14.0
      },
-     "brain": true,
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_PoreScene.ext",
+     "qualname": "packaging/voro_pore_mesh.py::_PoreScene.ext",
+     "line": 158,
+     "end_line": 159,
+     "nloc": 2,
+     "cognitive": 0,
+     "nesting": 0,
+     "bumps": 0,
+     "params": 0,
+     "boolops": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_PoreScene.size_of",
+     "qualname": "packaging/voro_pore_mesh.py::_PoreScene.size_of",
+     "line": 161,
+     "end_line": 166,
+     "nloc": 2,
+     "cognitive": 0,
+     "nesting": 0,
+     "bumps": 0,
+     "params": 1,
+     "boolops": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_PoreScene.sdf",
+     "qualname": "packaging/voro_pore_mesh.py::_PoreScene.sdf",
+     "line": 168,
+     "end_line": 169,
+     "nloc": 2,
+     "cognitive": 0,
+     "nesting": 0,
+     "bumps": 0,
+     "params": 1,
+     "boolops": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_wall_shell_seeds",
+     "qualname": "packaging/voro_pore_mesh.py::_wall_shell_seeds",
+     "line": 172,
+     "end_line": 198,
+     "nloc": 23,
+     "cognitive": 4,
+     "nesting": 2,
+     "bumps": 1,
+     "params": 3,
+     "boolops": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_measure_pore_cells",
+     "qualname": "packaging/voro_pore_mesh.py::_measure_pore_cells",
+     "line": 201,
+     "end_line": 232,
+     "nloc": 27,
+     "cognitive": 2,
+     "nesting": 1,
+     "bumps": 0,
+     "params": 3,
+     "boolops": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_split_seeds",
+     "qualname": "packaging/voro_pore_mesh.py::_split_seeds",
+     "line": 235,
+     "end_line": 258,
+     "nloc": 22,
+     "cognitive": 10,
+     "nesting": 3,
+     "bumps": 1,
+     "params": 7,
+     "boolops": 0,
+     "debt": 2.0,
+     "debt_parts": {
+      "params": 2.0
+     },
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_relax_seeds",
+     "qualname": "packaging/voro_pore_mesh.py::_relax_seeds",
+     "line": 261,
+     "end_line": 272,
+     "nloc": 10,
+     "cognitive": 1,
+     "nesting": 1,
+     "bumps": 0,
+     "params": 6,
+     "boolops": 0,
+     "debt": 1.0,
+     "debt_parts": {
+      "params": 1.0
+     },
+     "brain": false,
+     "zone": "user"
+    },
+    {
+     "name": "_polish_seeds",
+     "qualname": "packaging/voro_pore_mesh.py::_polish_seeds",
+     "line": 275,
+     "end_line": 285,
+     "nloc": 9,
+     "cognitive": 2,
+     "nesting": 1,
+     "bumps": 0,
+     "params": 7,
+     "boolops": 1,
+     "debt": 2.0,
+     "debt_parts": {
+      "params": 2.0
+     },
+     "brain": false,
      "zone": "user"
     }
    ],
@@ -8823,9 +9026,16 @@
      "end_line": 56,
      "methods": 0,
      "lcom4": null
+    },
+    {
+     "name": "_PoreScene",
+     "line": 145,
+     "end_line": 169,
+     "methods": 3,
+     "lcom4": 2
     }
    ],
-   "max_lcom4": null,
+   "max_lcom4": 2,
    "suppressions": [],
    "zone": "user"
   },
@@ -10578,13 +10788,13 @@
   },
   "src/voro_pore.cpp": {
    "path": "src/voro_pore.cpp",
-   "nloc": 382,
+   "nloc": 390,
    "error": null,
-   "debt": 41.0,
+   "debt": 15.6,
    "file_smells": [],
    "dup_fraction": 0.0,
    "dup_lines": 0,
-   "health": 7.0,
+   "health": 7.3,
    "functions": [
     {
      "name": "peclet::voro::pybind::makeSpheresSdf",
@@ -10712,21 +10922,102 @@
      "zone": "host"
     },
     {
-     "name": "peclet::voro::pybind::bindPore",
-     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::bindPore",
-     "line": 167,
-     "end_line": 413,
-     "nloc": 240,
-     "ccn": 26,
+     "name": "peclet::voro::pybind::bindOptimizePoreMesh",
+     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::bindOptimizePoreMesh",
+     "line": 171,
+     "end_line": 215,
+     "nloc": 45,
+     "ccn": 2,
+     "nesting": 1,
+     "params": 1,
+     "captures": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "peclet::voro::pybind::poreCellsDict",
+     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::poreCellsDict",
+     "line": 222,
+     "end_line": 238,
+     "nloc": 17,
+     "ccn": 1,
+     "nesting": 0,
+     "params": 8,
+     "captures": 0,
+     "debt": 3.0,
+     "debt_parts": {
+      "params": 3.0
+     },
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "peclet::voro::pybind::poreSectionDict",
+     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::poreSectionDict",
+     "line": 239,
+     "end_line": 251,
+     "nloc": 13,
+     "ccn": 1,
+     "nesting": 0,
+     "params": 6,
+     "captures": 0,
+     "debt": 1.0,
+     "debt_parts": {
+      "params": 1.0
+     },
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "peclet::voro::pybind::bindPoreCells",
+     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::bindPoreCells",
+     "line": 254,
+     "end_line": 331,
+     "nloc": 78,
+     "ccn": 5,
+     "nesting": 1,
+     "params": 1,
+     "captures": 0,
+     "debt": 0.8,
+     "debt_parts": {
+      "nloc": 0.8
+     },
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "peclet::voro::pybind::bindPoreOracle",
+     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::bindPoreOracle",
+     "line": 334,
+     "end_line": 421,
+     "nloc": 88,
+     "ccn": 11,
      "nesting": 2,
      "params": 1,
      "captures": 0,
-     "debt": 33.0,
+     "debt": 2.8,
      "debt_parts": {
-      "ccn": 16.0,
-      "nloc": 17.0
+      "ccn": 1.0,
+      "nloc": 1.8
      },
-     "brain": true,
+     "brain": false,
+     "zone": "host"
+    },
+    {
+     "name": "peclet::voro::pybind::bindPore",
+     "qualname": "src/voro_pore.cpp::peclet::voro::pybind::bindPore",
+     "line": 425,
+     "end_line": 429,
+     "nloc": 5,
+     "ccn": 1,
+     "nesting": 0,
+     "params": 1,
+     "captures": 0,
+     "debt": 0,
+     "debt_parts": {},
+     "brain": false,
      "zone": "host"
     }
    ],
@@ -11241,16 +11532,16 @@
  },
  "zones": {
   "user": {
-   "functions": 79,
-   "fn_nloc": 1629,
-   "debt": 208.2,
-   "debt_per_kloc": 127.81,
-   "functions_with_debt": 16,
-   "brain_functions": 3,
+   "functions": 87,
+   "fn_nloc": 1401,
+   "debt": 88.7,
+   "debt_per_kloc": 63.31,
+   "functions_with_debt": 18,
+   "brain_functions": 0,
    "files": 15,
-   "nloc": 1960,
-   "health": 8.32,
-   "file_smells": 2,
+   "nloc": 1746,
+   "health": 9.25,
+   "file_smells": 0,
    "errors": 0
   },
   "device": {
@@ -11267,15 +11558,15 @@
    "errors": 0
   },
   "host": {
-   "functions": 262,
-   "fn_nloc": 5501,
-   "debt": 580.9,
-   "debt_per_kloc": 105.6,
-   "functions_with_debt": 43,
-   "brain_functions": 8,
-   "files": 41,
-   "nloc": 11360,
-   "health": 6.11,
+   "functions": 271,
+   "fn_nloc": 5587,
+   "debt": 561.5,
+   "debt_per_kloc": 100.5,
+   "functions_with_debt": 48,
+   "brain_functions": 7,
+   "files": 42,
+   "nloc": 11462,
+   "health": 6.14,
    "file_smells": 8,
    "errors": 0
   }
