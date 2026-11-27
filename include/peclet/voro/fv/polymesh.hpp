@@ -240,6 +240,148 @@ int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
   return merged;
 }
 
+namespace detail {
+/// Periodic vertex numbering of a PolyMesh: vertices are shared by quantised world position, and
+/// the keys are PERIODIC (the same vertex seen from a cell across the box boundary is offset by L).
+template <class Real>
+struct PeriodicVertexIds {
+  std::unordered_map<VertexKey, int, VertexKeyHash> vmap;
+  long long M[3];
+  Real quantum;
+  const Real* L;
+
+  PeriodicVertexIds(const Real L_[3], Real quantum_, int N) : quantum(quantum_), L(L_) {
+    vmap.reserve((size_t)N * 8);
+    for (int k = 0; k < 3; ++k)
+      M[k] = (long long)std::llround(Real(1) / quantum);
+  }
+  static long long wrapq(long long v, long long m) {
+    v %= m;
+    return v < 0 ? v + m : v;
+  }
+  /// The id of the vertex at (x, y, z), appended to m.points if it is new.
+  int operator()(PolyMesh<Real>& m, Real x, Real y, Real z) {
+    VertexKey k{wrapq((long long)std::llround(x / (quantum * L[0])), M[0]),
+                wrapq((long long)std::llround(y / (quantum * L[1])), M[1]),
+                wrapq((long long)std::llround(z / (quantum * L[2])), M[2])};
+    auto it = vmap.find(k);
+    if (it != vmap.end())
+      return it->second;
+    const int id = m.nPoints();
+    m.points.push_back(x);
+    m.points.push_back(y);
+    m.points.push_back(z);
+    vmap.emplace(k, id);
+    return id;
+  }
+};
+
+/// The faces of a PolyMesh as they are emitted cell by cell, before the interior-first order.
+struct PolyFaceList {
+  std::vector<std::vector<int>> cellFaces;  // faces of each cell (interior faces in both)
+  std::vector<int> owner, nbr, patch, off{0}, verts;
+  explicit PolyFaceList(int N) : cellFaces(N) {}
+};
+
+/// Restore cell i's wall planes from the host mirrors of the WallStore (same arithmetic as
+/// WallStore::load), at the seed's displacement from its reference position.
+template <class Real, class Cell, class PosM, class RefM, class RecM, class CntM>
+void restoreWallPlanesHost(Cell& c, int i, const PosM& ph, const RefM& xrM, const RecM& wrecM,
+                           const CntM& wcntM, const Real L[3]) {
+  const Real Lh[3] = {L[0] / 2, L[1] / 2, L[2] / 2};
+  const Real sx = ph(3 * i), sy = ph(3 * i + 1), sz = ph(3 * i + 2);
+  Real dx = sx - xrM(3 * i), dy = sy - xrM(3 * i + 1), dz = sz - xrM(3 * i + 2);
+  dx = dx > Lh[0] ? dx - L[0] : (dx < -Lh[0] ? dx + L[0] : dx);
+  dy = dy > Lh[1] ? dy - L[1] : (dy < -Lh[1] ? dy + L[1] : dy);
+  dz = dz > Lh[2] ? dz - L[2] : (dz < -Lh[2] ? dz + L[2] : dz);
+  // restore the wall planes from the host mirrors (same arithmetic as WallStore::load)
+  int r = 0;
+  const int nrec = wcntM(i);
+  for (int k = 6; k < c.np; ++k) {
+    if (c.pnbr[k] >= 0 || r >= nrec)
+      continue;
+    const size_t o = ((size_t)i * WallStore<Real>::kMax + r) * 4;
+    const Real ux = wrecM(o), uy = wrecM(o + 1), uz = wrecM(o + 2);
+    const Real h = wrecM(o + 3) - (ux * dx + uy * dy + uz * dz);
+    c.n[k][0] = h * ux;
+    c.n[k][1] = h * uy;
+    c.n[k][2] = h * uz;
+    c.nn[k] = h * h;
+    ++r;
+  }
+}
+
+/// Emit the faces of re-evaluated cell i (seed at sx, sy, sz): interior faces once, from the lower
+/// cell, with the owner's outward orientation. Returns the cell volume from its pyramids.
+template <class Real, class Cell>
+Real emitCellFaces(const Cell& c, int i, Real sx, Real sy, Real sz,
+                   PeriodicVertexIds<Real>& vertexId, PolyMesh<Real>& m, PolyFaceList& faces) {
+  Real V = 0;
+  for (int k = 0; k < c.np; ++k) {
+    Real fx[Cell::MAXFV], fy[Cell::MAXFV], fz[Cell::MAXFV];
+    const int nv = c.faceOrdered(k, fx, fy, fz);
+    if (nv < 3)
+      continue;
+    const int j = c.pnbr[k];
+    // pyramid volume from the seed (exact for the convex cell)
+    for (int q = 1; q + 1 < nv; ++q) {
+      const Real ax = fx[0], ay = fy[0], az = fz[0], bx = fx[q], by = fy[q], bz = fz[q],
+                 cx = fx[q + 1], cy = fy[q + 1], cz = fz[q + 1];
+      V += std::fabs(ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) +
+                     az * (bx * cy - by * cx)) /
+           Real(6);
+    }
+    if (j >= 0 && j < i)
+      continue;  // emitted from the lower cell
+    const int fid = (int)faces.owner.size();
+    faces.owner.push_back(i);
+    faces.nbr.push_back(j >= 0 ? j : -1);
+    faces.patch.push_back(j >= 0 ? 0 : (j == kBoundaryFacet ? 1 : 2));
+    for (int q = 0; q < nv; ++q)
+      faces.verts.push_back(vertexId(m, sx + fx[q], sy + fy[q], sz + fz[q]));
+    faces.off.push_back((int)faces.verts.size());
+    faces.cellFaces[i].push_back(fid);
+    if (j >= 0)
+      faces.cellFaces[j].push_back(fid);
+  }
+  return V;
+}
+
+/// Copy the emitted faces into m, interior faces first, and the cell face lists renumbered.
+template <class Real>
+void storeInteriorFirst(PolyMesh<Real>& m, const PolyFaceList& faces, int N) {
+  const int nF = (int)faces.owner.size();
+  std::vector<int> perm(nF), inv(nF);
+  int q = 0;
+  for (int f = 0; f < nF; ++f)
+    if (faces.patch[f] == 0)
+      perm[q++] = f;
+  m.nInterior = q;
+  for (int f = 0; f < nF; ++f)
+    if (faces.patch[f] != 0)
+      perm[q++] = f;
+  for (int f = 0; f < nF; ++f)
+    inv[perm[f]] = f;
+  m.nFaces = nF;
+  m.faceOffset.assign(1, 0);
+  for (int f = 0; f < nF; ++f) {
+    const int o = perm[f];
+    m.owner.push_back(faces.owner[o]);
+    m.neighbour.push_back(faces.nbr[o]);
+    m.patch.push_back(faces.patch[o]);
+    for (int v = faces.off[o]; v < faces.off[o + 1]; ++v)
+      m.faceVerts.push_back(faces.verts[v]);
+    m.faceOffset.push_back((int)m.faceVerts.size());
+  }
+  m.cellFaceOffset.assign(1, 0);
+  for (int i = 0; i < N; ++i) {
+    for (int f : faces.cellFaces[i])
+      m.cellFace.push_back(inv[f]);
+    m.cellFaceOffset.push_back((int)m.cellFace.size());
+  }
+}
+}  // namespace detail
+
 /// Assemble the polyhedral mesh of a store at positions `posHost` (3N, world, in [0,L)).
 template <class Real, int MAXP, int MAXT>
 PolyMesh<Real> buildPolyMesh(const TopologyStore<MAXP, MAXT>& store,
@@ -281,120 +423,20 @@ PolyMesh<Real> buildPolyMesh(const TopologyStore<MAXP, MAXT>& store,
   PolyMesh<Real> m;
   m.nCells = N;
   m.cellVolume.assign(N, Real(0));
-  std::unordered_map<detail::VertexKey, int, detail::VertexKeyHash> vmap;
-  vmap.reserve((size_t)N * 8);
-  // keys are PERIODIC: the same vertex seen from a cell across the box boundary is offset by L
-  const long long M[3] = {(long long)std::llround(Real(1) / quantum),
-                          (long long)std::llround(Real(1) / quantum),
-                          (long long)std::llround(Real(1) / quantum)};
-  auto wrapq = [](long long v, long long m) {
-    v %= m;
-    return v < 0 ? v + m : v;
-  };
-  auto vertexId = [&](Real x, Real y, Real z) {
-    detail::VertexKey k{wrapq((long long)std::llround(x / (quantum * L[0])), M[0]),
-                        wrapq((long long)std::llround(y / (quantum * L[1])), M[1]),
-                        wrapq((long long)std::llround(z / (quantum * L[2])), M[2])};
-    auto it = vmap.find(k);
-    if (it != vmap.end())
-      return it->second;
-    const int id = m.nPoints();
-    m.points.push_back(x);
-    m.points.push_back(y);
-    m.points.push_back(z);
-    vmap.emplace(k, id);
-    return id;
-  };
+  detail::PeriodicVertexIds<Real> vertexId(L, quantum, N);
   // interior faces are keyed by (min cell, max cell) to be emitted once
-  std::vector<std::vector<int>> cellFaces(N);
-  std::vector<int> faceOwner, faceNbr, facePatch, faceOff{0}, faceV;
-  const Real Lh[3] = {L[0] / 2, L[1] / 2, L[2] / 2};
+  detail::PolyFaceList faces(N);
   for (int i = 0; i < N; ++i) {
     Cell c;
     loadHost(i, c);
     const Real sx = ph(3 * i), sy = ph(3 * i + 1), sz = ph(3 * i + 2);
-    if (hasWall) {
-      Real dx = sx - xrM(3 * i), dy = sy - xrM(3 * i + 1), dz = sz - xrM(3 * i + 2);
-      dx = dx > Lh[0] ? dx - L[0] : (dx < -Lh[0] ? dx + L[0] : dx);
-      dy = dy > Lh[1] ? dy - L[1] : (dy < -Lh[1] ? dy + L[1] : dy);
-      dz = dz > Lh[2] ? dz - L[2] : (dz < -Lh[2] ? dz + L[2] : dz);
-      // restore the wall planes from the host mirrors (same arithmetic as WallStore::load)
-      int r = 0;
-      const int nrec = wcntM(i);
-      for (int k = 6; k < c.np; ++k) {
-        if (c.pnbr[k] >= 0 || r >= nrec)
-          continue;
-        const size_t o = ((size_t)i * WallStore<Real>::kMax + r) * 4;
-        const Real ux = wrecM(o), uy = wrecM(o + 1), uz = wrecM(o + 2);
-        const Real h = wrecM(o + 3) - (ux * dx + uy * dy + uz * dz);
-        c.n[k][0] = h * ux;
-        c.n[k][1] = h * uy;
-        c.n[k][2] = h * uz;
-        c.nn[k] = h * h;
-        ++r;
-      }
-    }
+    if (hasWall)
+      detail::restoreWallPlanesHost(c, i, ph, xrM, wrecM, wcntM, L);
     c.reevalGeometry(sx, sy, sz, ph.data(), L[0]);
-    Real V = 0;
-    for (int k = 0; k < c.np; ++k) {
-      Real fx[Cell::MAXFV], fy[Cell::MAXFV], fz[Cell::MAXFV];
-      const int nv = c.faceOrdered(k, fx, fy, fz);
-      if (nv < 3)
-        continue;
-      const int j = c.pnbr[k];
-      // pyramid volume from the seed (exact for the convex cell)
-      for (int q = 1; q + 1 < nv; ++q) {
-        const Real ax = fx[0], ay = fy[0], az = fz[0], bx = fx[q], by = fy[q], bz = fz[q],
-                   cx = fx[q + 1], cy = fy[q + 1], cz = fz[q + 1];
-        V += std::fabs(ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) +
-                       az * (bx * cy - by * cx)) /
-             Real(6);
-      }
-      if (j >= 0 && j < i)
-        continue;  // emitted from the lower cell
-      const int fid = (int)faceOwner.size();
-      faceOwner.push_back(i);
-      faceNbr.push_back(j >= 0 ? j : -1);
-      facePatch.push_back(j >= 0 ? 0 : (j == kBoundaryFacet ? 1 : 2));
-      for (int q = 0; q < nv; ++q)
-        faceV.push_back(vertexId(sx + fx[q], sy + fy[q], sz + fz[q]));
-      faceOff.push_back((int)faceV.size());
-      cellFaces[i].push_back(fid);
-      if (j >= 0)
-        cellFaces[j].push_back(fid);
-    }
-    m.cellVolume[i] = V;
+    m.cellVolume[i] = detail::emitCellFaces(c, i, sx, sy, sz, vertexId, m, faces);
   }
   // order: interior faces first
-  const int nF = (int)faceOwner.size();
-  std::vector<int> perm(nF), inv(nF);
-  int q = 0;
-  for (int f = 0; f < nF; ++f)
-    if (facePatch[f] == 0)
-      perm[q++] = f;
-  m.nInterior = q;
-  for (int f = 0; f < nF; ++f)
-    if (facePatch[f] != 0)
-      perm[q++] = f;
-  for (int f = 0; f < nF; ++f)
-    inv[perm[f]] = f;
-  m.nFaces = nF;
-  m.faceOffset.assign(1, 0);
-  for (int f = 0; f < nF; ++f) {
-    const int o = perm[f];
-    m.owner.push_back(faceOwner[o]);
-    m.neighbour.push_back(faceNbr[o]);
-    m.patch.push_back(facePatch[o]);
-    for (int v = faceOff[o]; v < faceOff[o + 1]; ++v)
-      m.faceVerts.push_back(faceV[v]);
-    m.faceOffset.push_back((int)m.faceVerts.size());
-  }
-  m.cellFaceOffset.assign(1, 0);
-  for (int i = 0; i < N; ++i) {
-    for (int f : cellFaces[i])
-      m.cellFace.push_back(inv[f]);
-    m.cellFaceOffset.push_back((int)m.cellFace.size());
-  }
+  detail::storeInteriorFirst(m, faces, N);
   return m;
 }
 
