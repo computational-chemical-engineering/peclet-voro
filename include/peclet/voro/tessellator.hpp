@@ -759,6 +759,305 @@ void packFacetsByCell(const char* label, const Kokkos::View<D*, peclet::core::Me
       });
 }
 
+namespace detail {
+/// The cold build's facet over-buffers (and the opt-in facet-edge and second-moment ones) with
+/// their atomic cursors, allocated at the current caps.
+template <class Real>
+struct TessOverBuffers {
+  using MemSpace = peclet::core::MemSpace;
+  size_t facetCap = 0, edgeCap = 0;
+  bool withAreaGrad = false, withMoments = false;
+  Kokkos::View<int*, MemSpace> oNbr;
+  Kokkos::View<Real*, MemSpace> oArea, oDV, oConn;
+  Kokkos::View<int*, MemSpace> facetCursor;
+  Kokkos::View<int*, MemSpace> oEdgeOff, oEdgeCnt, oEdgeFacet, edgeCursor;
+  Kokkos::View<Real*, MemSpace> oEdgeGrad, oEdgeLen;
+  Kokkos::View<Real*, MemSpace> oMoment2;  // Track B (B1): per-facet second moments (opt-in)
+
+  void init(size_t facetCap_, bool withAreaGrad_, bool withMoments_) {
+    facetCap = facetCap_;
+    withAreaGrad = withAreaGrad_;
+    withMoments = withMoments_;
+    facetCursor = Kokkos::View<int*, MemSpace>("facetCursor", 1);  // zero-initialised
+    // Rung A3: facet-edge area-Jacobian over-buffer (opt-in). A face has ~5.2 edges on average
+    // (Poisson–Voronoi), so ~6.2 entries per facet incl. the self slot; cap at 8 per facet — the
+    // same estimate-then-exact rule as the facet cap (its cursor is the exact edge demand too).
+    edgeCap = withAreaGrad ? facetCap * 8 : 0;
+    if (withAreaGrad)
+      edgeCursor = Kokkos::View<int*, MemSpace>("edgeCursor", 1);
+    alloc();
+  }
+
+  // (Re)allocate every over-buffer at the current caps and rewind the cursors.
+  void alloc() {
+    using Kokkos::view_alloc;
+    using Kokkos::WithoutInitializing;
+    oNbr = Kokkos::View<int*, MemSpace>(view_alloc(std::string("oNbr"), WithoutInitializing),
+                                        facetCap);
+    oArea = Kokkos::View<Real*, MemSpace>(view_alloc(std::string("oArea"), WithoutInitializing),
+                                          facetCap * 3);
+    oDV = Kokkos::View<Real*, MemSpace>(view_alloc(std::string("oDV"), WithoutInitializing),
+                                        facetCap * 3);
+    oConn = Kokkos::View<Real*, MemSpace>(view_alloc(std::string("oConn"), WithoutInitializing),
+                                          facetCap * 3);
+    Kokkos::deep_copy(facetCursor, 0);
+    if (withAreaGrad) {
+      oEdgeOff = Kokkos::View<int*, MemSpace>(
+          view_alloc(std::string("oEdgeOff"), WithoutInitializing), facetCap);
+      oEdgeCnt = Kokkos::View<int*, MemSpace>(
+          view_alloc(std::string("oEdgeCnt"), WithoutInitializing), facetCap);
+      oEdgeFacet = Kokkos::View<int*, MemSpace>(
+          view_alloc(std::string("oEdgeFacet"), WithoutInitializing), edgeCap);
+      oEdgeGrad = Kokkos::View<Real*, MemSpace>(
+          view_alloc(std::string("oEdgeGrad"), WithoutInitializing), edgeCap * 3);
+      oEdgeLen = Kokkos::View<Real*, MemSpace>(
+          view_alloc(std::string("oEdgeLen"), WithoutInitializing), edgeCap * 4);
+      Kokkos::deep_copy(edgeCursor, 0);
+    }
+    if (withMoments)
+      oMoment2 = Kokkos::View<Real*, MemSpace>(
+          view_alloc(std::string("oMoment2"), WithoutInitializing), facetCap);
+  }
+};
+
+/// The cold build pass: one thread per grid-sorted slot (candidate-only seeds skipped). When the
+/// facet or edge over-buffer estimate was too small, the cursors hold the exact demand: re-allocate
+/// at that size and rebuild (at most twice). Returns the number of rebuilds.
+template <class Real, class Builder, class BinnedView>
+int runCellBuild(Builder& op, TessOverBuffers<Real>& bufs, BinnedView binnedV0, int nBuildL, int N,
+                 bool prof) {
+  using MemSpace = peclet::core::MemSpace;
+  using Exec = peclet::core::ExecSpace;
+  int nFacetsRaw = 0, nEdgesRaw = 0;
+  int overBufferRebuilds = 0;
+  for (int attempt = 0;; ++attempt) {
+    Kokkos::parallel_for(
+        "tess.build", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(const int pi) {
+          if (binnedV0(pi) >= nBuildL)
+            return;  // candidate-only seed: skip its cell
+          op.buildCell(pi);
+        });
+    Kokkos::deep_copy(nFacetsRaw, Kokkos::subview(bufs.facetCursor, 0));
+    if (bufs.withAreaGrad)
+      Kokkos::deep_copy(nEdgesRaw, Kokkos::subview(bufs.edgeCursor, 0));
+    const bool facetOver = (size_t)nFacetsRaw > bufs.facetCap;
+    const bool edgeOver = bufs.withAreaGrad && (size_t)nEdgesRaw > bufs.edgeCap;
+    if (!(facetOver || edgeOver) || attempt >= 2)
+      break;
+    // The estimate was too small: the cursors hold the exact demand. Re-allocate at that size
+    // and rebuild; every per-cell output is rewritten by the second pass (the cell builder
+    // assigns, never accumulates, and the cursors are rewound), so nothing stale survives.
+    if (facetOver)
+      bufs.facetCap = (size_t)nFacetsRaw;
+    if (edgeOver)
+      bufs.edgeCap = (size_t)nEdgesRaw;
+    ++overBufferRebuilds;
+    if (prof)
+      std::fprintf(stderr, "[tess.build] over-buffer exceeded (facets %d, edges %d): rebuilding\n",
+                   nFacetsRaw, nEdgesRaw);
+    // Release the first attempt's buffers (both the locals and the builder's copies) BEFORE
+    // allocating the larger ones, so the peak stays at one over-buffer set, not two.
+    Kokkos::fence();
+    op.oNbr = bufs.oNbr = Kokkos::View<int*, MemSpace>();
+    op.oArea = bufs.oArea = Kokkos::View<Real*, MemSpace>();
+    op.oDV = bufs.oDV = Kokkos::View<Real*, MemSpace>();
+    op.oConn = bufs.oConn = Kokkos::View<Real*, MemSpace>();
+    op.oEdgeOff = bufs.oEdgeOff = Kokkos::View<int*, MemSpace>();
+    op.oEdgeCnt = bufs.oEdgeCnt = Kokkos::View<int*, MemSpace>();
+    op.oEdgeFacet = bufs.oEdgeFacet = Kokkos::View<int*, MemSpace>();
+    op.oEdgeGrad = bufs.oEdgeGrad = Kokkos::View<Real*, MemSpace>();
+    op.oEdgeLen = bufs.oEdgeLen = Kokkos::View<Real*, MemSpace>();
+    op.oMoment2 = bufs.oMoment2 = Kokkos::View<Real*, MemSpace>();
+    bufs.alloc();
+    op.oNbr = bufs.oNbr;
+    op.oArea = bufs.oArea;
+    op.oDV = bufs.oDV;
+    op.oConn = bufs.oConn;
+    op.facetCap = bufs.facetCap;
+    op.oEdgeOff = bufs.oEdgeOff;
+    op.oEdgeCnt = bufs.oEdgeCnt;
+    op.oEdgeFacet = bufs.oEdgeFacet;
+    op.oEdgeGrad = bufs.oEdgeGrad;
+    op.oEdgeLen = bufs.oEdgeLen;
+    op.edgeCap = bufs.edgeCap;
+    op.oMoment2 = bufs.oMoment2;
+  }
+  return overBufferRebuilds;
+}
+
+/// Pack the over-buffers into the published CSR ordered by cell index (facet neighbour, area,
+/// connector, connecting vector, the opt-in wall FD outputs and second moments). Returns the
+/// number of published facets.
+template <class Real>
+int publishFacetCsr(TessellationView<Real>& view, TessOverBuffers<Real>& bufs,
+                    const Kokkos::View<int*, peclet::core::MemSpace>& cellFacetBase,
+                    const Kokkos::View<int*, peclet::core::MemSpace>& facetCount,
+                    const Kokkos::View<Real*, peclet::core::MemSpace>& cellVol,
+                    const Kokkos::View<Real*, peclet::core::MemSpace>& oWallDV,
+                    const Kokkos::View<Real*, peclet::core::MemSpace>& oWallDA, int N) {
+  using MemSpace = peclet::core::MemSpace;
+  using Exec = peclet::core::ExecSpace;
+  using Kokkos::view_alloc;
+  using Kokkos::WithoutInitializing;
+  Kokkos::View<int*, MemSpace> pubBase(
+      view_alloc(std::string("cellFacetOffset"), WithoutInitializing), N);
+  int nFacets = 0;
+  {
+    auto fc = facetCount;
+    auto pb = pubBase;
+    Kokkos::parallel_scan(
+        "tess.facetScan", Kokkos::RangePolicy<Exec>(0, N),
+        KOKKOS_LAMBDA(const int i, int& upd, const bool fin) {
+          if (fin)
+            pb(i) = upd;
+          upd += fc(i);
+        },
+        nFacets);
+  }
+  view.cellFacetOffset = pubBase;
+  view.cellFacetCount = facetCount;
+  view.cellVolume = cellVol;
+  view.cellSeedId =
+      Kokkos::View<gid_t*, MemSpace>(view_alloc(std::string("cellSeedId"), WithoutInitializing), N);
+  {
+    auto vSeed = view.cellSeedId;
+    Kokkos::parallel_for(
+        "tess.seedId", Kokkos::RangePolicy<Exec>(0, N),
+        KOKKOS_LAMBDA(const int i) { vSeed(i) = (gid_t)i; });
+  }
+
+  // Pack each over-buffer component into a right-sized published view, then free the
+  // source immediately. Copying-and-freeing one array at a time holds peak memory at
+  // ~(over-buffer + one compact array) instead of (over-buffer + full compact CSR) —
+  // the latter OOM'd the GPU at large N. numFacets() == nFacets, so the CSR contract is
+  // intact (consumers see correctly sized views). The fence before each free ensures the
+  // copy completed before the source is released.
+  view.facetNeighbor = Kokkos::View<gid_t*, MemSpace>(
+      view_alloc(std::string("facetNeighbor"), WithoutInitializing), nFacets);
+  packFacetsByCell("tess.packNbr", view.facetNeighbor, bufs.oNbr, 1, cellFacetBase, pubBase,
+                   facetCount);
+  Kokkos::fence();
+  bufs.oNbr = Kokkos::View<int*, MemSpace>();
+
+  view.facetArea = Kokkos::View<Real*, MemSpace>(
+      view_alloc(std::string("facetArea"), WithoutInitializing), (size_t)nFacets * 3);
+  packFacetsByCell("tess.packArea", view.facetArea, bufs.oArea, 3, cellFacetBase, pubBase,
+                   facetCount);
+  Kokkos::fence();
+  bufs.oArea = Kokkos::View<Real*, MemSpace>();
+
+  view.facetConnect = Kokkos::View<Real*, MemSpace>(
+      view_alloc(std::string("facetConnect"), WithoutInitializing), (size_t)nFacets * 3);
+  packFacetsByCell("tess.packDV", view.facetConnect, bufs.oDV, 3, cellFacetBase, pubBase,
+                   facetCount);
+  Kokkos::fence();
+  bufs.oDV = Kokkos::View<Real*, MemSpace>();
+
+  view.facetConnVec = Kokkos::View<Real*, MemSpace>(
+      view_alloc(std::string("facetConnVec"), WithoutInitializing), (size_t)nFacets * 3);
+  packFacetsByCell("tess.packConn", view.facetConnVec, bufs.oConn, 3, cellFacetBase, pubBase,
+                   facetCount);
+  if (oWallDV.extent(0) > 0) {
+    view.cellWallDV = oWallDV;
+    view.cellWallDA = oWallDA;
+  }
+  if (bufs.withMoments) {
+    view.facetMoment2 = Kokkos::View<Real*, MemSpace>(
+        view_alloc(std::string("facetMoment2"), WithoutInitializing), nFacets);
+    packFacetsByCell("tess.packMoment2", view.facetMoment2, bufs.oMoment2, 1, cellFacetBase,
+                     pubBase, facetCount);
+  }
+  return nFacets;
+}
+
+/// Rung A3: the facet-edge area-Jacobian CSR. Each cell's edges are contiguous in the edge
+/// over-buffer (one reservation per cell, starting at its first facet's offset); they move to a
+/// per-cell prefix sum of the edge counts, and the facet indices they hold move with their cell.
+template <class Real>
+void publishEdgeCsr(TessellationView<Real>& view, TessOverBuffers<Real>& bufs,
+                    const Kokkos::View<int*, peclet::core::MemSpace>& cellFacetBase,
+                    const Kokkos::View<int*, peclet::core::MemSpace>& facetCount, int N,
+                    int nFacets) {
+  using MemSpace = peclet::core::MemSpace;
+  using Exec = peclet::core::ExecSpace;
+  using Kokkos::view_alloc;
+  using Kokkos::WithoutInitializing;
+  Kokkos::View<int*, MemSpace> pubEBase(
+      view_alloc(std::string("tess.edgeBase"), WithoutInitializing), N);
+  int nEdges = 0;
+  {
+    auto ob = cellFacetBase;
+    auto fc = facetCount;
+    auto ec = bufs.oEdgeCnt;
+    auto pe = pubEBase;
+    Kokkos::parallel_scan(
+        "tess.edgeScan", Kokkos::RangePolicy<Exec>(0, N),
+        KOKKOS_LAMBDA(const int i, int& upd, const bool fin) {
+          int ne = 0;
+          for (int k = 0; k < fc(i); ++k)
+            ne += ec(ob(i) + k);
+          if (fin)
+            pe(i) = upd;
+          upd += ne;
+        },
+        nEdges);
+  }
+  view.facetEdgeOffset = Kokkos::View<int*, MemSpace>(
+      view_alloc(std::string("facetEdgeOffset"), WithoutInitializing), nFacets);
+  view.facetEdgeCount = Kokkos::View<int*, MemSpace>(
+      view_alloc(std::string("facetEdgeCount"), WithoutInitializing), nFacets);
+  view.edgeFacet = Kokkos::View<int*, MemSpace>(
+      view_alloc(std::string("edgeFacet"), WithoutInitializing), nEdges);
+  view.edgeAreaGrad = Kokkos::View<Real*, MemSpace>(
+      view_alloc(std::string("edgeAreaGrad"), WithoutInitializing), (size_t)nEdges * 3);
+  view.edgeLength = Kokkos::View<Real*, MemSpace>(
+      view_alloc(std::string("edgeLength"), WithoutInitializing), nEdges);
+  auto ob = cellFacetBase;
+  auto pb = view.cellFacetOffset;
+  auto fc = facetCount;
+  auto pe = pubEBase;
+  auto sOff = bufs.oEdgeOff, sCnt = bufs.oEdgeCnt, sFacet = bufs.oEdgeFacet;
+  auto sGrad = bufs.oEdgeGrad, sLen = bufs.oEdgeLen;
+  auto dOff = view.facetEdgeOffset, dCnt = view.facetEdgeCount, dFacet = view.edgeFacet;
+  auto dGrad = view.edgeAreaGrad, dLen = view.edgeLength;
+  Kokkos::parallel_for(
+      "tess.packEdges", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(const int i) {
+        const int n = fc(i);
+        if (n == 0)
+          return;
+        const int o = ob(i), p = pb(i), shift = p - o;
+        const int e0 = sOff(o), pe0 = pe(i);
+        int ne = 0;
+        for (int k = 0; k < n; ++k) {
+          dOff(p + k) = sOff(o + k) - e0 + pe0;
+          dCnt(p + k) = sCnt(o + k);
+          ne += sCnt(o + k);
+        }
+        for (int e = 0; e < ne; ++e) {
+          dFacet(pe0 + e) = sFacet(e0 + e) + shift;
+          for (int cc = 0; cc < 3; ++cc)
+            dGrad((size_t)(pe0 + e) * 3 + cc) = sGrad((size_t)(e0 + e) * 3 + cc);
+          dLen(pe0 + e) = sLen((size_t)(e0 + e) * 4);
+        }
+      });
+}
+
+/// The profile's max published facets per cell (Max-reduce over the per-cell facet count).
+template <int kMaxT>
+void printMaxFacets(const Kokkos::View<int*, peclet::core::MemSpace>& facetCount, int N) {
+  using Exec = peclet::core::ExecSpace;
+  // Max published facets/cell — the empirical bound for sizing a shrunk shared cell
+  // (vertices ~ 2·facets - 4). Reduce over the per-cell facet count.
+  int maxF = 0;
+  auto fc = facetCount;
+  Kokkos::parallel_reduce(
+      "tess.maxFacets", Kokkos::RangePolicy<Exec>(0, N),
+      KOKKOS_LAMBDA(const int c, int& m) { m = fc(c) > m ? fc(c) : m; }, Kokkos::Max<int>(maxF));
+  std::fprintf(stderr, "[tess N=%d] maxFacets/cell=%d (=> maxVerts ~ %d; CAP=%d)\n", N, maxF,
+               2 * maxF - 4, kMaxT);
+}
+}  // namespace detail
+
 /**
  * Build the full tessellation on device.
  *
@@ -869,51 +1168,9 @@ TessellatorResult<Real> buildTessellation(
   // that demand and the build is re-run — the rare case pays one more build; the result
   // never depends on which cells finished last.
   constexpr size_t kMeanFacets = 18;
-  size_t facetCap = (size_t)N * kMeanFacets;
-  using Kokkos::view_alloc;
-  using Kokkos::WithoutInitializing;
-  Kokkos::View<int*, MemSpace> oNbr;
-  Kokkos::View<Real*, MemSpace> oArea, oDV, oConn;
-  Kokkos::View<int*, MemSpace> facetCursor("facetCursor", 1);  // zero-initialised
-  // Rung A3: facet-edge area-Jacobian over-buffer (opt-in). A face has ~5.2 edges on average
-  // (Poisson–Voronoi), so ~6.2 entries per facet incl. the self slot; cap at 8 per facet — the
-  // same estimate-then-exact rule as the facet cap (its cursor is the exact edge demand too).
-  size_t edgeCap = withAreaGrad ? facetCap * 8 : 0;
-  Kokkos::View<int*, MemSpace> oEdgeOff, oEdgeCnt, oEdgeFacet, edgeCursor;
-  Kokkos::View<Real*, MemSpace> oEdgeGrad, oEdgeLen;
-  if (withAreaGrad)
-    edgeCursor = Kokkos::View<int*, MemSpace>("edgeCursor", 1);
-  // Track B (B1): per-facet second moments (opt-in), over-buffered like the facet arrays.
-  Kokkos::View<Real*, MemSpace> oMoment2;
-  // (Re)allocate every over-buffer at the current caps and rewind the cursors.
-  auto allocOverBuffers = [&]() {
-    oNbr = Kokkos::View<int*, MemSpace>(view_alloc(std::string("oNbr"), WithoutInitializing),
-                                        facetCap);
-    oArea = Kokkos::View<Real*, MemSpace>(view_alloc(std::string("oArea"), WithoutInitializing),
-                                          facetCap * 3);
-    oDV = Kokkos::View<Real*, MemSpace>(view_alloc(std::string("oDV"), WithoutInitializing),
-                                        facetCap * 3);
-    oConn = Kokkos::View<Real*, MemSpace>(view_alloc(std::string("oConn"), WithoutInitializing),
-                                          facetCap * 3);
-    Kokkos::deep_copy(facetCursor, 0);
-    if (withAreaGrad) {
-      oEdgeOff = Kokkos::View<int*, MemSpace>(
-          view_alloc(std::string("oEdgeOff"), WithoutInitializing), facetCap);
-      oEdgeCnt = Kokkos::View<int*, MemSpace>(
-          view_alloc(std::string("oEdgeCnt"), WithoutInitializing), facetCap);
-      oEdgeFacet = Kokkos::View<int*, MemSpace>(
-          view_alloc(std::string("oEdgeFacet"), WithoutInitializing), edgeCap);
-      oEdgeGrad = Kokkos::View<Real*, MemSpace>(
-          view_alloc(std::string("oEdgeGrad"), WithoutInitializing), edgeCap * 3);
-      oEdgeLen = Kokkos::View<Real*, MemSpace>(
-          view_alloc(std::string("oEdgeLen"), WithoutInitializing), edgeCap * 4);
-      Kokkos::deep_copy(edgeCursor, 0);
-    }
-    if (withMoments)
-      oMoment2 = Kokkos::View<Real*, MemSpace>(
-          view_alloc(std::string("oMoment2"), WithoutInitializing), facetCap);
-  };
-  allocOverBuffers();
+  const size_t facetCap = (size_t)N * kMeanFacets;
+  detail::TessOverBuffers<Real> bufs;
+  bufs.init(facetCap, withAreaGrad, withMoments);
   // Rung A1 (force half): per-cell wall FD outputs (opt-in; SDF builds only).
   Kokkos::View<Real*, MemSpace> oWallDV, oWallDA;
   if (withWallFD && !std::is_same_v<Sdf, NoSdf>) {
@@ -951,11 +1208,11 @@ TessellatorResult<Real> buildTessellation(
                                                          cellVol,
                                                          facetCount,
                                                          cellFacetBase,
-                                                         oNbr,
-                                                         oArea,
-                                                         oDV,
-                                                         oConn,
-                                                         facetCursor,
+                                                         bufs.oNbr,
+                                                         bufs.oArea,
+                                                         bufs.oDV,
+                                                         bufs.oConn,
+                                                         bufs.facetCursor,
                                                          icx,
                                                          icy,
                                                          icz,
@@ -973,7 +1230,7 @@ TessellatorResult<Real> buildTessellation(
                                                          useMorton,
                                                          haveGid,
                                                          withForceGeom,
-                                                         facetCap,
+                                                         bufs.facetCap,
                                                          sdf,
                                                          outNp,
                                                          outNt,
@@ -986,13 +1243,13 @@ TessellatorResult<Real> buildTessellation(
                                                          emitCand,
                                                          candCap,
                                                          outWall,
-                                                         oEdgeOff,
-                                                         oEdgeCnt,
-                                                         oEdgeFacet,
-                                                         oEdgeGrad,
-                                                         oEdgeLen,
-                                                         edgeCursor,
-                                                         edgeCap,
+                                                         bufs.oEdgeOff,
+                                                         bufs.oEdgeCnt,
+                                                         bufs.oEdgeFacet,
+                                                         bufs.oEdgeGrad,
+                                                         bufs.oEdgeLen,
+                                                         bufs.edgeCursor,
+                                                         bufs.edgeCap,
                                                          withAreaGrad,
                                                          outNear,
                                                          outNearCnt,
@@ -1000,64 +1257,11 @@ TessellatorResult<Real> buildTessellation(
                                                          nearMargin,
                                                          oWallDV,
                                                          oWallDA,
-                                                         oMoment2,
+                                                         bufs.oMoment2,
                                                          grid.slotOf};
   const int nBuildL = nBuildEff;
   auto binnedV0 = grid.binned;
-  int nFacetsRaw = 0, nEdgesRaw = 0;
-  int overBufferRebuilds = 0;
-  for (int attempt = 0;; ++attempt) {
-    Kokkos::parallel_for(
-        "tess.build", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(const int pi) {
-          if (binnedV0(pi) >= nBuildL)
-            return;  // candidate-only seed: skip its cell
-          op.buildCell(pi);
-        });
-    Kokkos::deep_copy(nFacetsRaw, Kokkos::subview(facetCursor, 0));
-    if (withAreaGrad)
-      Kokkos::deep_copy(nEdgesRaw, Kokkos::subview(edgeCursor, 0));
-    const bool facetOver = (size_t)nFacetsRaw > facetCap;
-    const bool edgeOver = withAreaGrad && (size_t)nEdgesRaw > edgeCap;
-    if (!(facetOver || edgeOver) || attempt >= 2)
-      break;
-    // The estimate was too small: the cursors hold the exact demand. Re-allocate at that size
-    // and rebuild; every per-cell output is rewritten by the second pass (the cell builder
-    // assigns, never accumulates, and the cursors are rewound), so nothing stale survives.
-    if (facetOver)
-      facetCap = (size_t)nFacetsRaw;
-    if (edgeOver)
-      edgeCap = (size_t)nEdgesRaw;
-    ++overBufferRebuilds;
-    if (prof)
-      std::fprintf(stderr, "[tess.build] over-buffer exceeded (facets %d, edges %d): rebuilding\n",
-                   nFacetsRaw, nEdgesRaw);
-    // Release the first attempt's buffers (both the locals and the builder's copies) BEFORE
-    // allocating the larger ones, so the peak stays at one over-buffer set, not two.
-    Kokkos::fence();
-    op.oNbr = oNbr = Kokkos::View<int*, MemSpace>();
-    op.oArea = oArea = Kokkos::View<Real*, MemSpace>();
-    op.oDV = oDV = Kokkos::View<Real*, MemSpace>();
-    op.oConn = oConn = Kokkos::View<Real*, MemSpace>();
-    op.oEdgeOff = oEdgeOff = Kokkos::View<int*, MemSpace>();
-    op.oEdgeCnt = oEdgeCnt = Kokkos::View<int*, MemSpace>();
-    op.oEdgeFacet = oEdgeFacet = Kokkos::View<int*, MemSpace>();
-    op.oEdgeGrad = oEdgeGrad = Kokkos::View<Real*, MemSpace>();
-    op.oEdgeLen = oEdgeLen = Kokkos::View<Real*, MemSpace>();
-    op.oMoment2 = oMoment2 = Kokkos::View<Real*, MemSpace>();
-    allocOverBuffers();
-    op.oNbr = oNbr;
-    op.oArea = oArea;
-    op.oDV = oDV;
-    op.oConn = oConn;
-    op.facetCap = facetCap;
-    op.oEdgeOff = oEdgeOff;
-    op.oEdgeCnt = oEdgeCnt;
-    op.oEdgeFacet = oEdgeFacet;
-    op.oEdgeGrad = oEdgeGrad;
-    op.oEdgeLen = oEdgeLen;
-    op.edgeCap = edgeCap;
-    op.oMoment2 = oMoment2;
-  }
+  const int overBufferRebuilds = detail::runCellBuild(op, bufs, binnedV0, nBuildL, N, prof);
 
   if (prof) {
     Kokkos::fence();
@@ -1072,151 +1276,21 @@ TessellatorResult<Real> buildTessellation(
   // reevalPublish uses too), and each cell's facets are copied from its over-buffer base to its
   // published base. A cell the over-buffer could not hold (count 0, flagged kOverflow) publishes
   // no facets.
-  Kokkos::View<int*, MemSpace> pubBase(
-      view_alloc(std::string("cellFacetOffset"), WithoutInitializing), N);
-  int nFacets = 0;
-  {
-    auto fc = facetCount;
-    auto pb = pubBase;
-    Kokkos::parallel_scan(
-        "tess.facetScan", Kokkos::RangePolicy<Exec>(0, N),
-        KOKKOS_LAMBDA(const int i, int& upd, const bool fin) {
-          if (fin)
-            pb(i) = upd;
-          upd += fc(i);
-        },
-        nFacets);
-  }
   TessellationView<Real> view;
-  view.cellFacetOffset = pubBase;
-  view.cellFacetCount = facetCount;
-  view.cellVolume = cellVol;
-  view.cellSeedId =
-      Kokkos::View<gid_t*, MemSpace>(view_alloc(std::string("cellSeedId"), WithoutInitializing), N);
-  {
-    auto vSeed = view.cellSeedId;
-    Kokkos::parallel_for(
-        "tess.seedId", Kokkos::RangePolicy<Exec>(0, N),
-        KOKKOS_LAMBDA(const int i) { vSeed(i) = (gid_t)i; });
-  }
-
-  // Pack each over-buffer component into a right-sized published view, then free the
-  // source immediately. Copying-and-freeing one array at a time holds peak memory at
-  // ~(over-buffer + one compact array) instead of (over-buffer + full compact CSR) —
-  // the latter OOM'd the GPU at large N. numFacets() == nFacets, so the CSR contract is
-  // intact (consumers see correctly sized views). The fence before each free ensures the
-  // copy completed before the source is released.
-  view.facetNeighbor = Kokkos::View<gid_t*, MemSpace>(
-      view_alloc(std::string("facetNeighbor"), WithoutInitializing), nFacets);
-  packFacetsByCell("tess.packNbr", view.facetNeighbor, oNbr, 1, cellFacetBase, pubBase, facetCount);
+  const int nFacets =
+      detail::publishFacetCsr(view, bufs, cellFacetBase, facetCount, cellVol, oWallDV, oWallDA, N);
+  // Rung A3: the facet-edge area-Jacobian CSR.
+  if (withAreaGrad)
+    detail::publishEdgeCsr(view, bufs, cellFacetBase, facetCount, N, nFacets);
   Kokkos::fence();
-  oNbr = Kokkos::View<int*, MemSpace>();
-
-  view.facetArea = Kokkos::View<Real*, MemSpace>(
-      view_alloc(std::string("facetArea"), WithoutInitializing), (size_t)nFacets * 3);
-  packFacetsByCell("tess.packArea", view.facetArea, oArea, 3, cellFacetBase, pubBase, facetCount);
-  Kokkos::fence();
-  oArea = Kokkos::View<Real*, MemSpace>();
-
-  view.facetConnect = Kokkos::View<Real*, MemSpace>(
-      view_alloc(std::string("facetConnect"), WithoutInitializing), (size_t)nFacets * 3);
-  packFacetsByCell("tess.packDV", view.facetConnect, oDV, 3, cellFacetBase, pubBase, facetCount);
-  Kokkos::fence();
-  oDV = Kokkos::View<Real*, MemSpace>();
-
-  view.facetConnVec = Kokkos::View<Real*, MemSpace>(
-      view_alloc(std::string("facetConnVec"), WithoutInitializing), (size_t)nFacets * 3);
-  packFacetsByCell("tess.packConn", view.facetConnVec, oConn, 3, cellFacetBase, pubBase,
-                   facetCount);
-  if (oWallDV.extent(0) > 0) {
-    view.cellWallDV = oWallDV;
-    view.cellWallDA = oWallDA;
-  }
-  if (withMoments) {
-    view.facetMoment2 = Kokkos::View<Real*, MemSpace>(
-        view_alloc(std::string("facetMoment2"), WithoutInitializing), nFacets);
-    packFacetsByCell("tess.packMoment2", view.facetMoment2, oMoment2, 1, cellFacetBase, pubBase,
-                     facetCount);
-  }
-  // Rung A3: the facet-edge area-Jacobian CSR. Each cell's edges are contiguous in the edge
-  // over-buffer (one reservation per cell, starting at its first facet's offset); they move to a
-  // per-cell prefix sum of the edge counts, and the facet indices they hold move with their cell.
-  if (withAreaGrad) {
-    Kokkos::View<int*, MemSpace> pubEBase(
-        view_alloc(std::string("tess.edgeBase"), WithoutInitializing), N);
-    int nEdges = 0;
-    {
-      auto ob = cellFacetBase;
-      auto fc = facetCount;
-      auto ec = oEdgeCnt;
-      auto pe = pubEBase;
-      Kokkos::parallel_scan(
-          "tess.edgeScan", Kokkos::RangePolicy<Exec>(0, N),
-          KOKKOS_LAMBDA(const int i, int& upd, const bool fin) {
-            int ne = 0;
-            for (int k = 0; k < fc(i); ++k)
-              ne += ec(ob(i) + k);
-            if (fin)
-              pe(i) = upd;
-            upd += ne;
-          },
-          nEdges);
-    }
-    view.facetEdgeOffset = Kokkos::View<int*, MemSpace>(
-        view_alloc(std::string("facetEdgeOffset"), WithoutInitializing), nFacets);
-    view.facetEdgeCount = Kokkos::View<int*, MemSpace>(
-        view_alloc(std::string("facetEdgeCount"), WithoutInitializing), nFacets);
-    view.edgeFacet = Kokkos::View<int*, MemSpace>(
-        view_alloc(std::string("edgeFacet"), WithoutInitializing), nEdges);
-    view.edgeAreaGrad = Kokkos::View<Real*, MemSpace>(
-        view_alloc(std::string("edgeAreaGrad"), WithoutInitializing), (size_t)nEdges * 3);
-    view.edgeLength = Kokkos::View<Real*, MemSpace>(
-        view_alloc(std::string("edgeLength"), WithoutInitializing), nEdges);
-    auto ob = cellFacetBase;
-    auto pb = pubBase;
-    auto fc = facetCount;
-    auto pe = pubEBase;
-    auto sOff = oEdgeOff, sCnt = oEdgeCnt, sFacet = oEdgeFacet;
-    auto sGrad = oEdgeGrad, sLen = oEdgeLen;
-    auto dOff = view.facetEdgeOffset, dCnt = view.facetEdgeCount, dFacet = view.edgeFacet;
-    auto dGrad = view.edgeAreaGrad, dLen = view.edgeLength;
-    Kokkos::parallel_for(
-        "tess.packEdges", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(const int i) {
-          const int n = fc(i);
-          if (n == 0)
-            return;
-          const int o = ob(i), p = pb(i), shift = p - o;
-          const int e0 = sOff(o), pe0 = pe(i);
-          int ne = 0;
-          for (int k = 0; k < n; ++k) {
-            dOff(p + k) = sOff(o + k) - e0 + pe0;
-            dCnt(p + k) = sCnt(o + k);
-            ne += sCnt(o + k);
-          }
-          for (int e = 0; e < ne; ++e) {
-            dFacet(pe0 + e) = sFacet(e0 + e) + shift;
-            for (int cc = 0; cc < 3; ++cc)
-              dGrad((size_t)(pe0 + e) * 3 + cc) = sGrad((size_t)(e0 + e) * 3 + cc);
-            dLen(pe0 + e) = sLen((size_t)(e0 + e) * 4);
-          }
-        });
-  }
-  Kokkos::fence();
-  oConn = Kokkos::View<Real*, MemSpace>();
+  bufs.oConn = Kokkos::View<Real*, MemSpace>();
 
   if (prof) {
     tCsr = ptimer.seconds();
     std::fprintf(stderr, "[tess N=%d] grid=%.4fs build=%.4fs csr=%.4fs (build %.0f%%)\n", N, tGrid,
                  tBuild, tCsr, 100.0 * tBuild / (tGrid + tBuild + tCsr));
-    // Max published facets/cell — the empirical bound for sizing a shrunk shared cell
-    // (vertices ~ 2·facets - 4). Reduce over the per-cell facet count.
-    int maxF = 0;
-    auto fc = facetCount;
-    Kokkos::parallel_reduce(
-        "tess.maxFacets", Kokkos::RangePolicy<Exec>(0, N),
-        KOKKOS_LAMBDA(const int c, int& m) { m = fc(c) > m ? fc(c) : m; }, Kokkos::Max<int>(maxF));
-    std::fprintf(stderr, "[tess N=%d] maxFacets/cell=%d (=> maxVerts ~ %d; CAP=%d)\n", N, maxF,
-                 2 * maxF - 4, (CellBuilder<Real, Weighted, Sdf, false, MAXP, MAXT>::kMaxT));
+    detail::printMaxFacets<CellBuilder<Real, Weighted, Sdf, false, MAXP, MAXT>::kMaxT>(facetCount,
+                                                                                       N);
   }
 
   TessellatorResult<Real> res;

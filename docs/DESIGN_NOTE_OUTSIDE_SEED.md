@@ -152,7 +152,7 @@ setHalfSpace(k, p, d):                       // plane {x : p·x <= d}
 
 Callers: `clip` (replacing `:820-824`) and `reevalGeometry<Power>` (replacing `:276-283`; it already computes
 `rho` and `off` with the same expressions). The Voronoi branch of `reevalGeometry` (`:284-291`), `initBox`,
-`initBoxPlanes`, `WallStore::load` and `fv/polymesh.hpp:288` stay as they are (σ = +1 by construction).
+`initBoxPlanes`, `WallStore::load` and `fv/polymesh.hpp` (`detail::restoreWallPlanesHost`) stay as they are (σ = +1 by construction).
 `Power::buildNormal` (`plane_policy.hpp`) keeps returning the signed foot point `q = α r`; it is the chain's variable.
 
 **5.1.1 d = 0.** The computed d carries an absolute rounding error of order ε·max(|r|², |w_i|, |w_j|) ≥ ε|r|²; replacing

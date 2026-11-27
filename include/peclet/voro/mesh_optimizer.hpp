@@ -539,6 +539,97 @@ OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
 // mirrors the volume path (assemble on device, reuse the same reconstruction kernel per cell).
 // ================================================================================================
 namespace detail {
+/// interfaceGradReconstruct: gather cell c's real neighbours from the published CSR, sort them by
+/// (min-image) distance and reconstruct the cell from them.
+template <class Real, class RCell>
+void reconstructCellFromNeighbours(RCell& cell, const std::vector<Real>& x, int c,
+                                   const std::vector<int>& off, const std::vector<int>& cnt,
+                                   const std::vector<peclet::voro::gid_t>& nbr, const Real L[3],
+                                   int N) {
+  const Real Larr[3] = {L[0], L[1], L[2]}, Lh[3] = {L[0] / 2, L[1] / 2, L[2] / 2};
+  const int nF = (int)nbr.size();
+  // gather + sort real neighbours by distance (min-image) → reconstruct the cell.
+  std::vector<std::array<Real, 4>> nb;  // dist², rx, ry, rz
+  std::vector<int> ids;
+  for (int f = off[c]; f < off[c] + cnt[c] && f < nF; ++f) {
+    const long j = (long)nbr[f];
+    if (j < 0 || j >= N)
+      continue;
+    Real r[3];
+    for (int d = 0; d < 3; ++d) {
+      Real rr = x[3 * j + d] - x[3 * c + d];
+      rr = rr > Lh[d] ? rr - L[d] : (rr < -Lh[d] ? rr + L[d] : rr);
+      r[d] = rr;
+    }
+    nb.push_back({r[0] * r[0] + r[1] * r[1] + r[2] * r[2], r[0], r[1], r[2]});
+    ids.push_back((int)j);
+  }
+  const int M = (int)ids.size();
+  std::vector<int> ord(M);
+  for (int i = 0; i < M; ++i)
+    ord[i] = i;
+  std::sort(ord.begin(), ord.end(), [&](int a, int b) { return nb[a][0] < nb[b][0]; });
+  std::vector<Real> rx(M), ry(M), rz(M);
+  std::vector<int> id2(M);
+  for (int i = 0; i < M; ++i) {
+    rx[i] = nb[ord[i]][1];
+    ry[i] = nb[ord[i]][2];
+    rz[i] = nb[ord[i]][3];
+    id2[i] = ids[ord[i]];
+  }
+  buildConvexCell(cell, Larr, rx.data(), ry.data(), rz.data(), id2.data(), M);
+}
+
+/// interfaceGradReconstruct: per-face area magnitudes Ag[k] and the area Jacobian
+/// dA[k][l][cc] = ∂A_k/∂n_l of a reconstructed cell, gathered over its live triangles.
+template <class RCell>
+void gatherFaceAreaJacobian(RCell& cell, std::vector<double>& Ag, std::vector<double>& dA) {
+  const int np = cell.np;
+  for (int t = 0; t < cell.nt; ++t) {
+    if (!cell.alive[t])
+      continue;
+    int pl[3];
+    double cb[3], gr[3][3][3];
+    cell.geomVolumeAreaGrad(t, pl, cb, gr);
+    for (int ii = 0; ii < 3; ++ii) {
+      Ag[pl[ii]] += cb[ii];
+      for (int jj = 0; jj < 3; ++jj)
+        for (int cc = 0; cc < 3; ++cc)
+          dA[((size_t)pl[ii] * np + pl[jj]) * 3 + cc] += gr[ii][jj][cc];
+    }
+  }
+}
+
+/// interfaceGradReconstruct: route ∂E_c/∂n_l (gn) → positions (self + neighbours) and scatter
+/// into g.
+template <class Real, class RCell>
+void scatterPlaneGradient(RCell& cell, const std::vector<Real>& x, int c, int N, const Real L[3],
+                          const std::vector<double>& gn, std::vector<double>& g) {
+  const int np = cell.np;
+  double gx[kPoreMaxPlanes], gy[kPoreMaxPlanes], gz[kPoreMaxPlanes];
+  for (int l = 0; l < np; ++l) {
+    gx[l] = gn[3 * l];
+    gy[l] = gn[3 * l + 1];
+    gz[l] = gn[3 * l + 2];
+  }
+  const double seed3[3] = {(double)x[3 * c], (double)x[3 * c + 1], (double)x[3 * c + 2]};
+  double fSelf[3], fwSelf, fnx[kPoreMaxPlanes], fny[kPoreMaxPlanes], fnz[kPoreMaxPlanes],
+      fwn[kPoreMaxPlanes];
+  chainToDofs<Voronoi>(cell, seed3, (const double*)nullptr, 0.0, (const double*)nullptr,
+                       (double)L[0], gx, gy, gz, fSelf, fwSelf, fnx, fny, fnz, fwn);
+  g[3 * c] += fSelf[0];
+  g[3 * c + 1] += fSelf[1];
+  g[3 * c + 2] += fSelf[2];
+  for (int l = 0; l < np; ++l) {
+    const int j = cell.pnbr[l];
+    if (j < 0 || j >= N)
+      continue;
+    g[3 * j] += fnx[l];
+    g[3 * j + 1] += fny[l];
+    g[3 * j + 2] += fnz[l];
+  }
+}
+
 /// The pre-A3 interfacial energy + gradient: rebuild the tessellation, then RECONSTRUCT every cell
 /// as a ConvexCell from its published neighbours and gather geomVolumeAreaGrad + chainToDofs on
 /// the host. Kept as the ORACLE for the published-Jacobian path (tests/kokkos/test_energy_layer);
@@ -549,7 +640,7 @@ void interfaceGradReconstruct(const std::vector<Real>& x, const std::vector<int>
                               std::vector<double>& g, double& E) {
   using MemSpace = peclet::core::MemSpace;
   using RCell = ConvexCell<Real, kPoreMaxPlanes, kPoreMaxTriangles>;
-  const Real Larr[3] = {L[0], L[1], L[2]}, Lh[3] = {L[0] / 2, L[1] / 2, L[2] / 2};
+  const Real Larr[3] = {L[0], L[1], L[2]};
   Kokkos::View<Real*, MemSpace> dw;
   Kokkos::View<long*, MemSpace> gd;
   {
@@ -559,60 +650,18 @@ void interfaceGradReconstruct(const std::vector<Real>& x, const std::vector<int>
     auto off = detail::toHostVecT<int>(res.view.cellFacetOffset);
     auto cnt = detail::toHostVecT<int>(res.view.cellFacetCount);
     auto nbr = detail::toHostVecT<peclet::voro::gid_t>(res.view.facetNeighbor);
-    const int nF = (int)nbr.size();
     g.assign(3 * N, 0.0);
     E = 0;
     for (int c = 0; c < N; ++c) {
-      // gather + sort real neighbours by distance (min-image) → reconstruct the cell.
-      std::vector<std::array<Real, 4>> nb;  // dist², rx, ry, rz
-      std::vector<int> ids;
-      for (int f = off[c]; f < off[c] + cnt[c] && f < nF; ++f) {
-        const long j = (long)nbr[f];
-        if (j < 0 || j >= N)
-          continue;
-        Real r[3];
-        for (int d = 0; d < 3; ++d) {
-          Real rr = x[3 * j + d] - x[3 * c + d];
-          rr = rr > Lh[d] ? rr - L[d] : (rr < -Lh[d] ? rr + L[d] : rr);
-          r[d] = rr;
-        }
-        nb.push_back({r[0] * r[0] + r[1] * r[1] + r[2] * r[2], r[0], r[1], r[2]});
-        ids.push_back((int)j);
-      }
-      const int M = (int)ids.size();
-      std::vector<int> ord(M);
-      for (int i = 0; i < M; ++i)
-        ord[i] = i;
-      std::sort(ord.begin(), ord.end(), [&](int a, int b) { return nb[a][0] < nb[b][0]; });
-      std::vector<Real> rx(M), ry(M), rz(M);
-      std::vector<int> id2(M);
-      for (int i = 0; i < M; ++i) {
-        rx[i] = nb[ord[i]][1];
-        ry[i] = nb[ord[i]][2];
-        rz[i] = nb[ord[i]][3];
-        id2[i] = ids[ord[i]];
-      }
       RCell cell;
-      buildConvexCell(cell, Larr, rx.data(), ry.data(), rz.data(), id2.data(), M);
+      reconstructCellFromNeighbours(cell, x, c, off, cnt, nbr, L, N);
       if (cell.empty() || cell.overflow)
         continue;
 
       // gather per-face area magnitudes Ag[k] and the area Jacobian dA[k][l][cc] = ∂A_k/∂n_l.
       const int np = cell.np;
       std::vector<double> Ag(np, 0.0), dA((size_t)np * np * 3, 0.0);
-      for (int t = 0; t < cell.nt; ++t) {
-        if (!cell.alive[t])
-          continue;
-        int pl[3];
-        double cb[3], gr[3][3][3];
-        cell.geomVolumeAreaGrad(t, pl, cb, gr);
-        for (int ii = 0; ii < 3; ++ii) {
-          Ag[pl[ii]] += cb[ii];
-          for (int jj = 0; jj < 3; ++jj)
-            for (int cc = 0; cc < 3; ++cc)
-              dA[((size_t)pl[ii] * np + pl[jj]) * 3 + cc] += gr[ii][jj][cc];
-        }
-      }
+      gatherFaceAreaJacobian(cell, Ag, dA);
       // interfacial energy of this cell (½ per face — each interface face is shared by two cells),
       // and dGeom/dn_l accumulated over the cell's interface faces.
       std::vector<double> gn(3 * np, 0.0);
@@ -626,28 +675,7 @@ void interfaceGradReconstruct(const std::vector<Real>& x, const std::vector<int>
             gn[3 * l + cc] += 0.5 * sigma * dA[((size_t)k * np + l) * 3 + cc];
       }
       // route ∂E_c/∂n_l → positions (self + neighbours) and scatter into g.
-      double gx[kPoreMaxPlanes], gy[kPoreMaxPlanes], gz[kPoreMaxPlanes];
-      for (int l = 0; l < np; ++l) {
-        gx[l] = gn[3 * l];
-        gy[l] = gn[3 * l + 1];
-        gz[l] = gn[3 * l + 2];
-      }
-      const double seed3[3] = {(double)x[3 * c], (double)x[3 * c + 1], (double)x[3 * c + 2]};
-      double fSelf[3], fwSelf, fnx[kPoreMaxPlanes], fny[kPoreMaxPlanes], fnz[kPoreMaxPlanes],
-          fwn[kPoreMaxPlanes];
-      chainToDofs<Voronoi>(cell, seed3, (const double*)nullptr, 0.0, (const double*)nullptr,
-                           (double)L[0], gx, gy, gz, fSelf, fwSelf, fnx, fny, fnz, fwn);
-      g[3 * c] += fSelf[0];
-      g[3 * c + 1] += fSelf[1];
-      g[3 * c + 2] += fSelf[2];
-      for (int l = 0; l < np; ++l) {
-        const int j = cell.pnbr[l];
-        if (j < 0 || j >= N)
-          continue;
-        g[3 * j] += fnx[l];
-        g[3 * j + 1] += fny[l];
-        g[3 * j + 2] += fnz[l];
-      }
+      scatterPlaneGradient(cell, x, c, N, L, gn, g);
     }
   }
 }
