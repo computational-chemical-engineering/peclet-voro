@@ -63,18 +63,17 @@ struct VertexKeyHash {
 };
 }  // namespace detail
 
-/// Conforming wall faces (rung B3 follow-up): every wall cell clips its wall-adjacent faces with
-/// ITS OWN tangent plane of a curved wall, so the two copies of a shared edge's wall endpoint (one
-/// per cell) differ by the tangent-plane mismatch (~the sagitta, O(h²/R)). This post-pass merges
-/// wall vertices closer than `tol` (union–find on a hash grid, periodic min-image distances) into
-/// their mean, rewrites the face polygons, drops repeated vertices and degenerate (< 3-vertex)
-/// faces. MEASURED (2026-09-04, test_polymesh): it does NOT make the wall layer conforming — the
-/// mismatch is topological (the two cells' copies of a shared interface face are clipped by
-/// different tangent planes into polygons of different shape), 106 of 108 non-conforming wall
-/// cells keep failing Euler. Conforming walls need one wall plane per wall EDGE inside the
-/// clipper. Kept as a coincident-vertex cleanup. Returns the number of vertices merged away.
+namespace detail {
+/// Root of `a` in a union–find forest, halving the path on the way (mergeWallVertices).
+inline int unionFindRoot(std::vector<int>& parent, int a) {
+  while (parent[a] != a)
+    a = parent[a] = parent[parent[a]];
+  return a;
+}
+
+/// The vertices of the wall faces (patch 1), ascending.
 template <class Real>
-int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
+std::vector<int> wallVertexIds(const PolyMesh<Real>& m) {
   const int nP = m.nPoints();
   std::vector<char> onWall(nP, 0);
   for (int f = 0; f < m.nFaces; ++f)
@@ -85,6 +84,35 @@ int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
   for (int p = 0; p < nP; ++p)
     if (onWall[p])
       ids.push_back(p);
+  return ids;
+}
+
+/// Join vertex p with every candidate q > p within the min-image distance sqrt(tol2).
+template <class Real>
+void unionWithinTolerance(const PolyMesh<Real>& m, const Real L[3], Real tol2, int p,
+                          const std::vector<int>& candidates, std::vector<int>& parent) {
+  for (int q : candidates) {
+    if (q <= p)
+      continue;
+    Real d2 = 0;
+    for (int k = 0; k < 3; ++k) {
+      Real d = m.points[3 * q + k] - m.points[3 * p + k];
+      d -= L[k] * std::round(d / L[k]);
+      d2 += d * d;
+    }
+    if (d2 <= tol2) {
+      const int ra = unionFindRoot(parent, p), rb = unionFindRoot(parent, q);
+      if (ra != rb)
+        parent[rb] = ra;
+    }
+  }
+}
+
+/// Union the wall vertices `ids` closer than `tol`, on a hash grid of cell size tol over the
+/// periodic box (each vertex against the 27 grid cells around its own).
+template <class Real>
+void unionNearWallVertices(const PolyMesh<Real>& m, const Real L[3], Real tol,
+                           const std::vector<int>& ids, std::vector<int>& parent) {
   // hash grid of cell size tol over the periodic box
   std::unordered_map<detail::VertexKey, std::vector<int>, detail::VertexKeyHash> grid;
   long long Mq[3];
@@ -99,14 +127,6 @@ int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
     grid[detail::VertexKey{cellOf(m.points[3 * p], 0), cellOf(m.points[3 * p + 1], 1),
                            cellOf(m.points[3 * p + 2], 2)}]
         .push_back(p);
-  std::vector<int> parent(nP);
-  for (int p = 0; p < nP; ++p)
-    parent[p] = p;
-  std::function<int(int)> find = [&](int a) {
-    while (parent[a] != a)
-      a = parent[a] = parent[parent[a]];
-    return a;
-  };
   const Real tol2 = tol * tol;
   for (int p : ids) {
     const long long c0[3] = {cellOf(m.points[3 * p], 0), cellOf(m.points[3 * p + 1], 1),
@@ -119,29 +139,22 @@ int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
               detail::VertexKey{w(c0[0] + dx, Mq[0]), w(c0[1] + dy, Mq[1]), w(c0[2] + dz, Mq[2])});
           if (it == grid.end())
             continue;
-          for (int q : it->second) {
-            if (q <= p)
-              continue;
-            Real d2 = 0;
-            for (int k = 0; k < 3; ++k) {
-              Real d = m.points[3 * q + k] - m.points[3 * p + k];
-              d -= L[k] * std::round(d / L[k]);
-              d2 += d * d;
-            }
-            if (d2 <= tol2) {
-              const int ra = find(p), rb = find(q);
-              if (ra != rb)
-                parent[rb] = ra;
-            }
-          }
+          unionWithinTolerance(m, L, tol2, p, it->second, parent);
         }
   }
-  // merged position = the mean of the group (min-image about the root)
+}
+
+/// Move every group root to the mean of its group (min-image about the root); returns the number
+/// of vertices merged away.
+template <class Real>
+int moveRootsToGroupMean(PolyMesh<Real>& m, const Real L[3], const std::vector<int>& ids,
+                         std::vector<int>& parent) {
+  const int nP = m.nPoints();
   std::vector<Real> acc(3 * (size_t)nP, Real(0));
   std::vector<int> cnt(nP, 0);
   int merged = 0;
   for (int p : ids) {
-    const int r = find(p);
+    const int r = unionFindRoot(parent, p);
     for (int k = 0; k < 3; ++k) {
       Real d = m.points[3 * p + k] - m.points[3 * r + k];
       d -= L[k] * std::round(d / L[k]);
@@ -152,16 +165,22 @@ int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
       ++merged;
   }
   for (int p : ids)
-    if (find(p) == p && cnt[p] > 1)
+    if (unionFindRoot(parent, p) == p && cnt[p] > 1)
       for (int k = 0; k < 3; ++k)
         m.points[3 * p + k] += acc[3 * p + k] / (Real)cnt[p];
-  // rewrite the faces
+  return merged;
+}
+
+/// Rewrite the face polygons on the group roots: repeated vertices dropped, degenerate
+/// (< 3-vertex) faces removed, the cell face lists renumbered.
+template <class Real>
+void rewriteMergedFaces(PolyMesh<Real>& m, std::vector<int>& parent) {
   std::vector<int> newVerts, newOff(1, 0), newOwner, newNbr, newPatch;
   std::vector<int> faceMap(m.nFaces, -1);
   for (int f = 0; f < m.nFaces; ++f) {
     std::vector<int> poly;
     for (int q = m.faceOffset[f]; q < m.faceOffset[f + 1]; ++q) {
-      const int v = find(m.faceVerts[q]);
+      const int v = unionFindRoot(parent, m.faceVerts[q]);
       if (poly.empty() || poly.back() != v)
         poly.push_back(v);
     }
@@ -195,6 +214,29 @@ int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
   m.cellFaceOffset = cfo;
   m.nFaces = (int)newPatch.size();
   m.nInterior = nInt;
+}
+}  // namespace detail
+
+/// Conforming wall faces (rung B3 follow-up): every wall cell clips its wall-adjacent faces with
+/// ITS OWN tangent plane of a curved wall, so the two copies of a shared edge's wall endpoint (one
+/// per cell) differ by the tangent-plane mismatch (~the sagitta, O(h²/R)). This post-pass merges
+/// wall vertices closer than `tol` (union–find on a hash grid, periodic min-image distances) into
+/// their mean, rewrites the face polygons, drops repeated vertices and degenerate (< 3-vertex)
+/// faces. MEASURED (2026-09-04, test_polymesh): it does NOT make the wall layer conforming — the
+/// mismatch is topological (the two cells' copies of a shared interface face are clipped by
+/// different tangent planes into polygons of different shape), 106 of 108 non-conforming wall
+/// cells keep failing Euler. Conforming walls need one wall plane per wall EDGE inside the
+/// clipper. Kept as a coincident-vertex cleanup. Returns the number of vertices merged away.
+template <class Real>
+int mergeWallVertices(PolyMesh<Real>& m, const Real L[3], Real tol) {
+  const int nP = m.nPoints();
+  const std::vector<int> ids = detail::wallVertexIds(m);
+  std::vector<int> parent(nP);
+  for (int p = 0; p < nP; ++p)
+    parent[p] = p;
+  detail::unionNearWallVertices(m, L, tol, ids, parent);
+  const int merged = detail::moveRootsToGroupMean(m, L, ids, parent);
+  detail::rewriteMergedFaces(m, parent);
   return merged;
 }
 
