@@ -29,7 +29,6 @@
 #include <numeric>
 #include <type_traits>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include "peclet/core/solver/coloring.hpp"   // greedyColoring
@@ -47,55 +46,36 @@ namespace peclet::voro {
 // peclet::core::solver::GraphAMG).
 enum class Precond { Jacobi, ColoredGS, GraphAMG, SteepestDescent };
 
-namespace detail {
-/// One cell's objective pieces {energy, dE/dV, d²E/dV²} in meshVolumeOptimize.
-struct VolumeCellTerm {
-  double e, d1, d2;
-};
+/**
+ * Minimise the DIMENSIONLESS relative volume energy E = Σ (V_i/V_ref,i − 1)² by damped Gauss-Newton
+ * over positions (and weights when Weighted). `vsetIn` is the per-cell reference volume V_ref (may
+ * be non-uniform — spatially-graded refinement); it is renormalised to the actual total cell volume
+ * so the residual has zero mean and E → 0 is achievable. `pos` (3N) and `weight` (N; used only when
+ * Weighted) are updated in place.
+ *
+ * NOTE: with an SDF the per-cell volume gradient still uses only the published seed-seed
+ * facetConnect (it omits the SDF wall-facet term), so pore-space meshing does not yet fully
+ * equalise — the wall gradient needs to be produced inside the tessellator (see the study in
+ * tests/kokkos/bench_mesh_optimizer).
+ *
+ * @param prec     Jacobi / ColoredGS / GraphAMG CG preconditioner.
+ * @param cgIters  inner CG iterations per Newton step; @param tol on the gradient ∞-norm.
+ */
+template <class Real, bool Weighted = false, class Sdf = NoSdf>
+OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
+                            const std::vector<Real>& vsetIn, const Real L[3], int N, int sw,
+                            const Sdf& sdf, int maxNewton, Real tol,
+                            int cgIters = kOptimizerCgIters, Precond prec = Precond::Jacobi,
+                            bool verbose = false, Real muBarrier = 0,
+                            Real muDecay = (Real)kBarrierDecay, bool freeEnergy = false) {
+  using peclet::core::Index;
+  using MemSpace = peclet::core::MemSpace;
+  const Real Larr[3] = {L[0], L[1], L[2]};
+  constexpr bool kHasSdf = !std::is_same_v<Sdf, peclet::voro::NoSdf>;
+  const int nD = Weighted ? 4 * N : 3 * N;  // DOFs: [0,3N) positions 3i+d ; [3N,4N) weights 3N+i
+  auto wdof = [N](int i) { return 3 * N + i; };
 
-/// The collapse barrier −μ log(V/V_ref), relaxed below V/V_ref = 0.1 to the matching quadratic so
-/// a slightly infeasible start (V ≤ 0 from tessellation flicker) stays finite.
-inline VolumeCellTerm volumeBarrierTerm(double V, double vref, double mu) {
-  const double barEps = 0.1;
-  VolumeCellTerm r{0.0, 0.0, 0.0};
-  if (mu <= 0.0)
-    return r;
-  const double t = V / vref;
-  if (t > barEps) {
-    r.e = -mu * std::log(t);
-    r.d1 = -mu / V;
-    r.d2 = mu / (V * V);
-  } else {
-    const double dt = t - barEps, ie = 1.0 / barEps;
-    r.e = mu * (-std::log(barEps) - dt * ie + 0.5 * dt * dt * ie * ie);
-    r.d1 = mu * (-ie + dt * ie * ie) / vref;
-    r.d2 = mu * ie * ie / (vref * vref);
-  }
-  return r;
-}
-
-/// The free energy e = −V_ref·log(V), relaxed below V = 0.1·V_ref to the matching quadratic.
-inline VolumeCellTerm volumeFreeEnergyTerm(double V, double vref) {
-  const double feMin = 0.1;
-  VolumeCellTerm r{0.0, 0.0, 0.0};
-  const double Vmin = feMin * vref, iv = 1.0 / Vmin;
-  if (V > Vmin) {
-    r.e = -vref * std::log(V);
-    r.d1 = -vref / V;
-    r.d2 = vref / (V * V);
-  } else {
-    const double dV = V - Vmin;
-    r.e = -vref * (std::log(Vmin) + dV * iv - 0.5 * dV * dV * iv * iv);
-    r.d1 = -vref * (iv - dV * iv * iv);
-    r.d2 = vref * iv * iv;
-  }
-  return r;
-}
-
-/// The per-cell reference volumes `vsetIn` scaled to the box volume.
-template <class Real>
-std::vector<double> boxScaledVolumeTargets(const std::vector<Real>& vsetIn, const Real L[3],
-                                           int N) {
+  Kokkos::View<long*, MemSpace> gd;
   const double boxVol = (double)L[0] * L[1] * L[2];
   double sumVset = 0;
   for (int i = 0; i < N; ++i)
@@ -103,64 +83,59 @@ std::vector<double> boxScaledVolumeTargets(const std::vector<Real>& vsetIn, cons
   std::vector<double> vset(N);
   for (int i = 0; i < N; ++i)
     vset[i] = vsetIn[i] * (boxVol / sumVset);
-  return vset;
-}
 
-/// Host copy of one tessellation build (volumes, the per-facet CSR) with the volume-error
-/// diagnostics of meshVolumeOptimize.
-struct VolumeMeshGeo {
-  std::vector<double> vol, dvr, area, conn;
-  std::vector<int> off, cnt;
-  std::vector<peclet::voro::gid_t> nbr;
-  double E = 0, maxErr = 0, meanErr = 0;
-  long nBad = 0;
-};
-
-/// The objective of meshVolumeOptimize: the tessellation build, the per-cell volume gradient
-/// stencil and the energies, over the live positions `pos` (the SDF wall term reads the seed).
-template <class Real, bool Weighted, class Sdf>
-struct VolumeMeshObjective {
-  using Geo = VolumeMeshGeo;
-  static constexpr bool kHasSdf = !std::is_same_v<Sdf, peclet::voro::NoSdf>;
-  const std::vector<Real>& pos;
-  Real Larr[3];
-  int N, sw;
-  const Sdf& sdf;
-  std::vector<double> vset;
-  bool freeEnergy;
-  int nD;  // DOFs: [0,3N) positions 3i+d ; [3N,4N) weights 3N+i
-  Kokkos::View<long*, peclet::core::MemSpace> gd;
-
-  VolumeMeshObjective(const std::vector<Real>& pos_, const Real L[3], int N_, int sw_,
-                      const Sdf& sdf_, std::vector<double> vset_, bool freeEnergy_)
-      : pos(pos_)
-      , Larr{L[0], L[1], L[2]}
-      , N(N_)
-      , sw(sw_)
-      , sdf(sdf_)
-      , vset(std::move(vset_))
-      , freeEnergy(freeEnergy_)
-      , nD(Weighted ? 4 * N_ : 3 * N_) {}
-
-  int wdof(int i) const { return 3 * N + i; }
-
-  /// The energy and the volume-error diagnostics of G against the targets.
-  void diagnose(Geo& G) const {
-    G.E = G.maxErr = G.meanErr = 0;
-    G.nBad = 0;
-    for (int i = 0; i < N; ++i) {
-      const double e = G.vol[i] / vset[i] - 1.0;  // relative deviation from target (diagnostic)
-      G.E += freeEnergy ? volumeFreeEnergyTerm(G.vol[i], vset[i]).e : e * e;
-      G.maxErr = std::max(G.maxErr, std::fabs(e));
-      G.meanErr += std::fabs(e);
-      if (G.vol[i] <= 0.0)
-        ++G.nBad;
+  // Per-cell objective pieces {energy, dE/dV, d²E/dV²}. Two modes (chosen by `freeEnergy`):
+  //  • default: relative energy (V/V_ref−1)² (barCell = the collapse barrier, added with weight μ).
+  //  • free-energy: e = −V_ref·log(V) (freeCell), pressure V_ref/V equalises to V∝V_ref and −log V
+  //    resists collapse on its own. Both relax below a small V (matching quadratic) so a slightly
+  //    infeasible start (V≤0 from tessellation flicker) stays finite and is driven feasible.
+  const double barEps = 0.1;
+  auto barCell = [&](double V, double vref, double mu) {
+    struct {
+      double e, d1, d2;
+    } r{0.0, 0.0, 0.0};
+    if (mu <= 0.0)
+      return r;
+    const double t = V / vref;
+    if (t > barEps) {
+      r.e = -mu * std::log(t);
+      r.d1 = -mu / V;
+      r.d2 = mu / (V * V);
+    } else {
+      const double dt = t - barEps, ie = 1.0 / barEps;
+      r.e = mu * (-std::log(barEps) - dt * ie + 0.5 * dt * dt * ie * ie);
+      r.d1 = mu * (-ie + dt * ie * ie) / vref;
+      r.d2 = mu * ie * ie / (vref * vref);
     }
-    G.meanErr /= N;
-  }
+    return r;
+  };
+  const double feMin = 0.1;
+  auto freeCell = [&](double V, double vref) {
+    struct {
+      double e, d1, d2;
+    } r{0.0, 0.0, 0.0};
+    const double Vmin = feMin * vref, iv = 1.0 / Vmin;
+    if (V > Vmin) {
+      r.e = -vref * std::log(V);
+      r.d1 = -vref / V;
+      r.d2 = vref / (V * V);
+    } else {
+      const double dV = V - Vmin;
+      r.e = -vref * (std::log(Vmin) + dV * iv - 0.5 * dV * dV * iv * iv);
+      r.d1 = -vref * (iv - dV * iv * iv);
+      r.d2 = vref * iv * iv;
+    }
+    return r;
+  };
 
-  void build(const std::vector<Real>& x, const std::vector<Real>& w, Geo& G) const {
-    using MemSpace = peclet::core::MemSpace;
+  struct Geo {
+    std::vector<double> vol, dvr, area, conn;
+    std::vector<int> off, cnt;
+    std::vector<peclet::voro::gid_t> nbr;
+    double E = 0, maxErr = 0, meanErr = 0;
+    long nBad = 0;
+  };
+  auto build = [&](const std::vector<Real>& x, const std::vector<Real>& w, Geo& G) {
     Kokkos::View<Real*, MemSpace> dpos("mo.pos", 3 * N), dw;
     Kokkos::deep_copy(dpos, Kokkos::View<const Real*, Kokkos::HostSpace>(x.data(), 3 * N));
     if constexpr (Weighted) {
@@ -175,30 +150,22 @@ struct VolumeMeshObjective {
     G.off = detail::toHostVecT<int>(res.view.cellFacetOffset);
     G.cnt = detail::toHostVecT<int>(res.view.cellFacetCount);
     G.nbr = detail::toHostVecT<peclet::voro::gid_t>(res.view.facetNeighbor);
-    diagnose(G);
-  }
-
-  // Renormalise the targets to the ACTUAL total cell volume from the first build — the box volume
-  // for a pure/periodic Voronoi partition, but the FLUID volume when an SDF clips the cells against
-  // a solid (seeds meshing a pore space). Targeting the box volume there makes every target
-  // ~1/porosity too large, so the gradient is dominated by an unachievable uniform-growth mode and
-  // the line search rejects every step. For NoSdf the total is the box volume ⇒ this is an exact
-  // no-op (sc == 1).
-  void renormaliseTargets(Geo& G) {
-    double totVol = 0.0, sVset = 0.0;
+    G.E = G.maxErr = G.meanErr = 0;
+    G.nBad = 0;
     for (int i = 0; i < N; ++i) {
-      totVol += G.vol[i];
-      sVset += vset[i];
+      const double e = G.vol[i] / vset[i] - 1.0;  // relative deviation from target (diagnostic)
+      G.E += freeEnergy ? freeCell(G.vol[i], vset[i]).e : e * e;
+      G.maxErr = std::max(G.maxErr, std::fabs(e));
+      G.meanErr += std::fabs(e);
+      if (G.vol[i] <= 0.0)
+        ++G.nBad;
     }
-    const double sc = (sVset > 0.0) ? totVol / sVset : 1.0;
-    for (int i = 0; i < N; ++i)
-      vset[i] *= sc;
-    diagnose(G);
-  }
+    G.meanErr /= N;
+  };
 
   // Per-cell sparse gradient ∇V_c over the DOFs (dof index, value). Positions from facetConnect,
   // weights from A/(2d). `Rc` scales it into the objective gradient / Hessian rank-1 update.
-  void stencil(const Geo& G, int c, std::vector<std::pair<int, double>>& st) const {
+  auto stencil = [&](const Geo& G, int c, std::vector<std::pair<int, double>>& st) {
     st.clear();
     const int nF = (int)G.nbr.size();
     double sx = 0, sy = 0, sz = 0, sw2 = 0;
@@ -256,268 +223,37 @@ struct VolumeMeshObjective {
     st.emplace_back(3 * c + 2, sz);
     if constexpr (Weighted)
       st.emplace_back(wdof(c), sw2);
-  }
-
-  double barrierE(const Geo& G, double mu) const {
-    if (freeEnergy || mu <= 0.0)
-      return 0.0;  // free-energy mode carries its own collapse resistance
-    double b = 0.0;
-    for (int i = 0; i < N; ++i)
-      b += volumeBarrierTerm(G.vol[i], vset[i], mu).e;
-    return b;
-  }
-};
-
-/// The objective gradient g and the Gauss-Newton Hessian rows (when useHessian) at G.
-template <class Obj>
-void assembleGaussNewton(const Obj& P, const VolumeMeshGeo& G, double muCur, bool useHessian,
-                         std::vector<double>& g, std::vector<std::unordered_map<int, double>>& row,
-                         std::vector<std::pair<int, double>>& st) {
-  for (int c = 0; c < P.N; ++c) {
-    // Relative energy E = Σ (V_c/V_ref − 1)²: residual r_c = V_c/V_ref − 1, so the objective
-    // gradient picks up ∇V_c with coefficient Rc = 2 r_c/V_ref and the Gauss-Newton rank-1 weight
-    // is Hw = 2/V_ref². (V_ref = vset, renormalised to the total cell volume above; per-cell so a
-    // graded V_ref is a drop-in.) The log-barrier adds ∂(−μ log V_c)/∂V_c = −μ/V_c to Rc and the
-    // GN term +μ/V_c² to Hw (both ∝ ∇V_c, so they ride the same stencil).
-    double Rc, Hw;
-    if (P.freeEnergy) {  // e=−V_ref log V ⇒ dE/dV=−V_ref/V (the pressure), GN weight V_ref/V²
-      const auto fc = volumeFreeEnergyTerm(G.vol[c], P.vset[c]);
-      Rc = fc.d1;
-      Hw = fc.d2;
-    } else {
-      Rc = 2.0 * (G.vol[c] / P.vset[c] - 1.0) / P.vset[c];
-      Hw = 2.0 / (P.vset[c] * P.vset[c]);
-      if (muCur > 0.0) {
-        const auto bc = volumeBarrierTerm(G.vol[c], P.vset[c], muCur);
-        Rc += bc.d1;  // add the (relaxed) barrier's dE/dV and GN Hessian weight d²E/dV²
-        Hw += bc.d2;
-      }
-    }
-    P.stencil(G, c, st);
-    for (auto& [a, va] : st) {
-      g[a] += Rc * va;
-      if (useHessian) {
-        auto& ra = row[a];
-        for (auto& [b, vb] : st)
-          ra[b] += Hw * va * vb;
-      }
-    }
-  }
-}
-
-/// FD-validate the objective gradient g (one position DOF, and one weight DOF when Weighted).
-template <class Real, bool Weighted, class Sdf>
-void printGradientFdCheck(const VolumeMeshObjective<Real, Weighted, Sdf>& P,
-                          const std::vector<Real>& weight, const std::vector<double>& g,
-                          double muCur) {
-  const auto& pos = P.pos;
-  const int N = P.N;
-  const int d = 3 * (N / 2);
-  const double h = 1e-7;
-  std::vector<Real> xp = pos, wp = weight;
-  VolumeMeshGeo Gp, Gm;
-  xp[d] += (Real)h;
-  P.build(xp, wp, Gp);
-  xp[d] -= (Real)(2 * h);
-  P.build(xp, wp, Gm);
-  std::printf("      FD dE/dx_%d: analytic=%.4e fd=%.4e\n", d, g[d],
-              ((Gp.E + P.barrierE(Gp, muCur)) - (Gm.E + P.barrierE(Gm, muCur))) / (2 * h));
-  if constexpr (Weighted) {  // also validate a weight-DOF gradient
-    const int dw = P.wdof(N / 3);
-    std::vector<Real> wq = weight;
-    wq[N / 3] += (Real)h;
-    VolumeMeshGeo Gwp, Gwm;
-    P.build(pos, wq, Gwp);
-    wq[N / 3] -= (Real)(2 * h);
-    P.build(pos, wq, Gwm);
-    std::printf("      FD dE/dw_%d: analytic=%.4e fd=%.4e\n", N / 3, g[dw],
-                (Gwp.E - Gwm.E) / (2 * h));
-  }
-}
-
-/// The Gauss-Newton Hessian as CSR: Hcol/Hval incl. the diagonal, Hdiag separate, and the
-/// off-diagonal pattern (ostart/onbr) for colouring.
-struct HessianCsr {
-  std::vector<peclet::core::Index> Hstart, Hcol, ostart, onbr;
-  std::vector<double> Hval, Hdiag;
-};
-
-inline HessianCsr flattenHessianRows(const std::vector<std::unordered_map<int, double>>& row,
-                                     int nD) {
-  using peclet::core::Index;
-  HessianCsr H;
-  auto& Hstart = H.Hstart;
-  auto& Hcol = H.Hcol;
-  auto& ostart = H.ostart;
-  auto& onbr = H.onbr;
-  auto& Hval = H.Hval;
-  auto& Hdiag = H.Hdiag;
-  Hstart.assign(nD + 1, 0);
-  ostart.assign(nD + 1, 0);
-  Hdiag.assign(nD, 0.0);
-  for (int i = 0; i < nD; ++i) {
-    Hstart[i] = (Index)Hcol.size();
-    ostart[i] = (Index)onbr.size();
-    for (auto& [j, v] : row[i]) {
-      Hcol.push_back(j);
-      Hval.push_back(v);
-      if (j == i)
-        Hdiag[i] = v;
-      else
-        onbr.push_back(j);
-    }
-  }
-  Hstart[nD] = (Index)Hcol.size();
-  ostart[nD] = (Index)onbr.size();
-  return H;
-}
-
-/// The CG preconditioner z ≈ H⁻¹ r: Jacobi, symmetric multicolour Gauss–Seidel, or one V-cycle
-/// of smoothed-aggregation AMG.
-struct HessianPreconditioner {
-  using Index = peclet::core::Index;
-  const HessianCsr& H;
-  int nD;
-  Precond prec;
-  peclet::core::solver::Coloring col;
-  std::vector<Index> colIdxHost;
-  peclet::core::solver::GraphAMG amg;
-
-  HessianPreconditioner(const HessianCsr& H_, int nD_, Precond prec_, int ndofPerNode)
-      : H(H_), nD(nD_), prec(prec_) {
-    const auto& Hstart = H.Hstart;
-    const auto& Hcol = H.Hcol;
-    const auto& Hval = H.Hval;
-    if (prec == Precond::ColoredGS) {
-      col = peclet::core::solver::greedyColoring(H.ostart, H.onbr, (Index)nD);
-      colIdxHost = detail::toHostVecT<Index>(col.idx);
-    }
-    // Smoothed-aggregation AMG: rebuilt each Newton step (H moves with the geometry) from the
-    // same assembled Hessian CSR. Nodal aggregation over the 3-DOF-per-seed position blocks (the
-    // weighted path segregates the N weight DOFs after the 3N positions, so it falls back to
-    // scalar aggregation, s=1 — correct, just not block-aware; a block-aware weighted variant is
-    // a later refinement). One V-cycle per CG iteration keeps the iteration count flat as N
-    // grows.
-    if (prec == Precond::GraphAMG) {
-      peclet::core::solver::HostCsrOp Aop;
-      Aop.n = nD;
-      Aop.diag = H.Hdiag;
-      Aop.start.assign((std::size_t)nD + 1, 0);
-      for (int i = 0; i < nD; ++i) {
-        for (Index k = Hstart[i]; k < Hstart[i + 1]; ++k)
-          if (Hcol[k] != i) {
-            Aop.nbr.push_back(Hcol[k]);
-            Aop.coef.push_back(Hval[k]);
-          }
-        Aop.start[(std::size_t)i + 1] = (Index)Aop.nbr.size();
-      }
-      peclet::core::solver::AmgParams ap;
-      ap.ndofPerNode = ndofPerNode;
-      amg.build(Aop, ap);
-    }
-  }
-
-  // symmetric multicolour Gauss–Seidel (forward + backward sweep), z = 0 start.
-  void colouredGaussSeidel(const std::vector<double>& r, std::vector<double>& z) const {
-    const auto& Hstart = H.Hstart;
-    const auto& Hcol = H.Hcol;
-    const auto& Hval = H.Hval;
-    const auto& Hdiag = H.Hdiag;
-    std::fill(z.begin(), z.end(), 0.0);
-    auto sweep = [&](bool forward) {
-      for (int ci = 0; ci < col.nColors; ++ci) {
-        const int cc = forward ? ci : col.nColors - 1 - ci;
-        for (Index t = col.hStart[cc]; t < col.hStart[cc + 1]; ++t) {
-          const Index i = colIdxHost[t];
-          double s = r[i];
-          for (Index k = Hstart[i]; k < Hstart[i + 1]; ++k)
-            if (Hcol[k] != i)
-              s -= Hval[k] * z[Hcol[k]];
-          if (std::fabs(Hdiag[i]) > 1e-30)
-            z[i] = s / Hdiag[i];
-        }
-      }
-    };
-    sweep(true);
-    sweep(false);
-  }
-
-  void apply(const std::vector<double>& r, std::vector<double>& z) {
-    const auto& Hdiag = H.Hdiag;
-    if (prec == Precond::Jacobi) {
-      for (int i = 0; i < nD; ++i)
-        z[i] = std::fabs(Hdiag[i]) > 1e-30 ? r[i] / Hdiag[i] : r[i];
-      return;
-    }
-    if (prec == Precond::GraphAMG) {
-      amg.apply(r, z);
-      return;
-    }
-    colouredGaussSeidel(r, z);
-  }
-};
-
-/// Solve H dq = −g by preconditioned CG (at most cgIters iterations); rz0/rz report the
-/// preconditioned residual at the start and the end.
-inline void solveGaussNewtonCg(const std::vector<std::unordered_map<int, double>>& row,
-                               Precond prec, int cgIters, int ndofPerNode,
-                               const std::vector<double>& g, std::vector<double>& dq, double& rz0,
-                               double& rz) {
-  using peclet::core::Index;
-  const int nD = (int)g.size();
-  const HessianCsr H = flattenHessianRows(row, nD);
-  auto matvec = [&](const std::vector<double>& v, std::vector<double>& out) {
-    for (int i = 0; i < nD; ++i) {
-      double s = 0;
-      for (Index k = H.Hstart[i]; k < H.Hstart[i + 1]; ++k)
-        s += H.Hval[k] * v[H.Hcol[k]];
-      out[i] = s;
-    }
   };
-  HessianPreconditioner precond(H, nD, prec, ndofPerNode);
 
-  // Jacobi-/GS-preconditioned CG for H dq = −g.
-  std::fill(dq.begin(), dq.end(), 0.0);
-  std::vector<double> rr(nD), z(nD), p(nD), Ap(nD);
-  for (int i = 0; i < nD; ++i)
-    rr[i] = -g[i];
-  precond.apply(rr, z);
-  p = z;
-  rz = 0;
-  for (int i = 0; i < nD; ++i)
-    rz += rr[i] * z[i];
-  rz0 = rz;
-  for (int k = 0; k < cgIters && rz > 1e-18 * rz0; ++k) {
-    matvec(p, Ap);
-    double pAp = 0;
-    for (int i = 0; i < nD; ++i)
-      pAp += p[i] * Ap[i];
-    if (pAp <= 0)
-      break;
-    const double a = rz / pAp;
-    for (int i = 0; i < nD; ++i) {
-      dq[i] += a * p[i];
-      rr[i] -= a * Ap[i];
+  Geo G;
+  build(pos, weight, G);
+  // Renormalise the targets to the ACTUAL total cell volume from the first build — the box volume
+  // for a pure/periodic Voronoi partition, but the FLUID volume when an SDF clips the cells against
+  // a solid (seeds meshing a pore space). Targeting the box volume there makes every target
+  // ~1/porosity too large, so the gradient is dominated by an unachievable uniform-growth mode and
+  // the line search rejects every step. For NoSdf the total is the box volume ⇒ this is an exact
+  // no-op (sc == 1).
+  {
+    double totVol = 0.0, sVset = 0.0;
+    for (int i = 0; i < N; ++i) {
+      totVol += G.vol[i];
+      sVset += vset[i];
     }
-    precond.apply(rr, z);
-    double rzn = 0;
-    for (int i = 0; i < nD; ++i)
-      rzn += rr[i] * z[i];
-    const double beta = rzn / rz;
-    for (int i = 0; i < nD; ++i)
-      p[i] = z[i] + beta * p[i];
-    rz = rzn;
+    const double sc = (sVset > 0.0) ? totVol / sVset : 1.0;
+    for (int i = 0; i < N; ++i)
+      vset[i] *= sc;
+    G.E = G.maxErr = G.meanErr = 0;
+    G.nBad = 0;
+    for (int i = 0; i < N; ++i) {
+      const double e = G.vol[i] / vset[i] - 1.0;  // relative deviation from target (diagnostic)
+      G.E += freeEnergy ? freeCell(G.vol[i], vset[i]).e : e * e;
+      G.maxErr = std::max(G.maxErr, std::fabs(e));
+      G.meanErr += std::fabs(e);
+      if (G.vol[i] <= 0.0)
+        ++G.nBad;
+    }
+    G.meanErr /= N;
   }
-}
-
-/// Armijo backtracking on the TOTAL energy E + barrier along dq; on acceptance pos (and weight),
-/// G hold the new state. Returns whether a step was accepted; alpha is the last step length tried.
-template <class Real, bool Weighted, class Sdf>
-bool armijoBacktrack(const VolumeMeshObjective<Real, Weighted, Sdf>& P, std::vector<Real>& pos,
-                     std::vector<Real>& weight, VolumeMeshGeo& G, const std::vector<double>& g,
-                     const std::vector<double>& dq, double muCur, double& alpha) {
-  const int N = P.N, nD = P.nD;
-  constexpr bool kHasSdf = VolumeMeshObjective<Real, Weighted, Sdf>::kHasSdf;
   auto pack = [&](const std::vector<Real>& x, const std::vector<Real>& w, std::vector<Real>& q) {
     q.assign(x.begin(), x.end());
     if constexpr (Weighted)
@@ -528,78 +264,15 @@ bool armijoBacktrack(const VolumeMeshObjective<Real, Weighted, Sdf>& P, std::vec
     if constexpr (Weighted)
       w.assign(q.begin() + 3 * N, q.end());
   };
-  double gdq = 0;
-  for (int i = 0; i < nD; ++i)
-    gdq += g[i] * dq[i];
-  const double Ecur = G.E + P.barrierE(G, muCur);
-  std::vector<Real> q, qtry, xt, wt;
-  pack(pos, weight, q);
-  alpha = 1.0;
-  bool accepted = false;
-  VolumeMeshGeo Gt;
-  for (int bt = 0; bt < 24; ++bt) {
-    qtry.resize(nD);
-    for (int i = 0; i < nD; ++i)
-      qtry[i] = q[i] + (Real)(alpha * dq[i]);
-    unpack(qtry, xt, wt);
-    P.build(xt, wt, Gt);
-    const double Etry = Gt.E + P.barrierE(Gt, muCur);
-    // Validity gate. With the barrier on (μ>0) a collapsed trial has Etry=+∞ ⇒ rejected by
-    // isfinite, so feasibility (all V>0) is enforced automatically. With no barrier: NoSdf
-    // requires nBad==0; the SDF-without-barrier case accepts on the energy decrease alone.
-    const bool cellsValid =
-        (muCur > 0.0) ? std::isfinite(Etry) : (kHasSdf ? std::isfinite(Gt.E) : (Gt.nBad == 0));
-    if (cellsValid && Etry <= Ecur + 1e-4 * alpha * gdq) {
-      pos = xt;
-      if constexpr (Weighted)
-        weight = wt;
-      G = Gt;
-      accepted = true;
-      break;
-    }
-    alpha *= 0.5;
-  }
-  return accepted;
-}
-}  // namespace detail
 
-/**
- * Minimise the DIMENSIONLESS relative volume energy E = Σ (V_i/V_ref,i − 1)² by damped Gauss-Newton
- * over positions (and weights when Weighted). `vsetIn` is the per-cell reference volume V_ref (may
- * be non-uniform — spatially-graded refinement); it is renormalised to the actual total cell volume
- * so the residual has zero mean and E → 0 is achievable. `pos` (3N) and `weight` (N; used only when
- * Weighted) are updated in place.
- *
- * NOTE: with an SDF the per-cell volume gradient still uses only the published seed-seed
- * facetConnect (it omits the SDF wall-facet term), so pore-space meshing does not yet fully
- * equalise — the wall gradient needs to be produced inside the tessellator (see the study in
- * tests/kokkos/bench_mesh_optimizer).
- *
- * @param prec     Jacobi / ColoredGS / GraphAMG CG preconditioner.
- * @param cgIters  inner CG iterations per Newton step; @param tol on the gradient ∞-norm.
- */
-template <class Real, bool Weighted = false, class Sdf = NoSdf>
-OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
-                            const std::vector<Real>& vsetIn, const Real L[3], int N, int sw,
-                            const Sdf& sdf, int maxNewton, Real tol,
-                            int cgIters = kOptimizerCgIters, Precond prec = Precond::Jacobi,
-                            bool verbose = false, Real muBarrier = 0,
-                            Real muDecay = (Real)kBarrierDecay, bool freeEnergy = false) {
-  using Geo = detail::VolumeMeshGeo;
-  // Per-cell objective pieces {energy, dE/dV, d²E/dV²}. Two modes (chosen by `freeEnergy`):
-  //  • default: relative energy (V/V_ref−1)² (volumeBarrierTerm = the collapse barrier, added with
-  //    weight μ).
-  //  • free-energy: e = −V_ref·log(V) (volumeFreeEnergyTerm), pressure V_ref/V equalises to
-  //    V∝V_ref and −log V resists collapse on its own. Both relax below a small V (matching
-  //    quadratic) so a slightly infeasible start (V≤0 from tessellation flicker) stays finite and
-  //    is driven feasible.
-  detail::VolumeMeshObjective<Real, Weighted, Sdf> P(
-      pos, L, N, sw, sdf, detail::boxScaledVolumeTargets(vsetIn, L, N), freeEnergy);
-  const int nD = P.nD;
-
-  Geo G;
-  P.build(pos, weight, G);
-  P.renormaliseTargets(G);
+  auto barrierE = [&](const Geo& G, double mu) -> double {
+    if (freeEnergy || mu <= 0.0)
+      return 0.0;  // free-energy mode carries its own collapse resistance
+    double b = 0.0;
+    for (int i = 0; i < N; ++i)
+      b += barCell(G.vol[i], vset[i], mu).e;
+    return b;
+  };
 
   OtResult R;
   std::vector<double> g(nD), dq(nD);
@@ -612,13 +285,63 @@ OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
     // gradient + assembled Gauss-Newton Hessian (rows as maps → CSR).
     std::fill(g.begin(), g.end(), 0.0);
     std::vector<std::unordered_map<int, double>> row(nD);
-    detail::assembleGaussNewton(P, G, muCur, useHessian, g, row, st);
+    for (int c = 0; c < N; ++c) {
+      // Relative energy E = Σ (V_c/V_ref − 1)²: residual r_c = V_c/V_ref − 1, so the objective
+      // gradient picks up ∇V_c with coefficient Rc = 2 r_c/V_ref and the Gauss-Newton rank-1 weight
+      // is Hw = 2/V_ref². (V_ref = vset, renormalised to the total cell volume above; per-cell so a
+      // graded V_ref is a drop-in.) The log-barrier adds ∂(−μ log V_c)/∂V_c = −μ/V_c to Rc and the
+      // GN term +μ/V_c² to Hw (both ∝ ∇V_c, so they ride the same stencil).
+      double Rc, Hw;
+      if (freeEnergy) {  // e=−V_ref log V ⇒ dE/dV=−V_ref/V (the pressure), GN weight V_ref/V²
+        const auto fc = freeCell(G.vol[c], vset[c]);
+        Rc = fc.d1;
+        Hw = fc.d2;
+      } else {
+        Rc = 2.0 * (G.vol[c] / vset[c] - 1.0) / vset[c];
+        Hw = 2.0 / (vset[c] * vset[c]);
+        if (muCur > 0.0) {
+          const auto bc = barCell(G.vol[c], vset[c], muCur);
+          Rc += bc.d1;  // add the (relaxed) barrier's dE/dV and GN Hessian weight d²E/dV²
+          Hw += bc.d2;
+        }
+      }
+      stencil(G, c, st);
+      for (auto& [a, va] : st) {
+        g[a] += Rc * va;
+        if (useHessian) {
+          auto& ra = row[a];
+          for (auto& [b, vb] : st)
+            ra[b] += Hw * va * vb;
+        }
+      }
+    }
     double gnorm = 0;
     for (int i = 0; i < nD; ++i)
       gnorm = std::max(gnorm, std::fabs(g[i]));
 
-    if (verbose && it == 0)  // FD-validate the objective gradient (one DOF)
-      detail::printGradientFdCheck(P, weight, g, muCur);
+    if (verbose && it == 0) {  // FD-validate the objective gradient (one DOF)
+      const int d = 3 * (N / 2);
+      const double h = 1e-7;
+      std::vector<Real> xp = pos, wp = weight;
+      Geo Gp, Gm;
+      xp[d] += (Real)h;
+      build(xp, wp, Gp);
+      xp[d] -= (Real)(2 * h);
+      build(xp, wp, Gm);
+      std::printf("      FD dE/dx_%d: analytic=%.4e fd=%.4e\n", d, g[d],
+                  ((Gp.E + barrierE(Gp, muCur)) - (Gm.E + barrierE(Gm, muCur))) / (2 * h));
+      if constexpr (Weighted) {  // also validate a weight-DOF gradient
+        const int dw = wdof(N / 3);
+        std::vector<Real> wq = weight;
+        wq[N / 3] += (Real)h;
+        Geo Gwp, Gwm;
+        build(pos, wq, Gwp);
+        wq[N / 3] -= (Real)(2 * h);
+        build(pos, wq, Gwm);
+        std::printf("      FD dE/dw_%d: analytic=%.4e fd=%.4e\n", N / 3, g[dw],
+                    (Gwp.E - Gwm.E) / (2 * h));
+      }
+    }
 
     R.iters = it;
     R.maxVolErr = G.maxErr;
@@ -641,11 +364,160 @@ OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
       for (int i = 0; i < nD; ++i)
         dq[i] = -g[i];
     } else {
-      detail::solveGaussNewtonCg(row, prec, cgIters, Weighted ? 1 : 3, g, dq, rz0, rz);
-    }
+      // flatten to CSR (Hcol/Hval incl. diagonal; Hdiag separate; off-diagonal CSR for colouring).
+      std::vector<Index> Hstart(nD + 1, 0), Hcol, ostart(nD + 1, 0), onbr;
+      std::vector<double> Hval, Hdiag(nD, 0.0);
+      for (int i = 0; i < nD; ++i) {
+        Hstart[i] = (Index)Hcol.size();
+        ostart[i] = (Index)onbr.size();
+        for (auto& [j, v] : row[i]) {
+          Hcol.push_back(j);
+          Hval.push_back(v);
+          if (j == i)
+            Hdiag[i] = v;
+          else
+            onbr.push_back(j);
+        }
+      }
+      Hstart[nD] = (Index)Hcol.size();
+      ostart[nD] = (Index)onbr.size();
 
+      auto matvec = [&](const std::vector<double>& v, std::vector<double>& out) {
+        for (int i = 0; i < nD; ++i) {
+          double s = 0;
+          for (Index k = Hstart[i]; k < Hstart[i + 1]; ++k)
+            s += Hval[k] * v[Hcol[k]];
+          out[i] = s;
+        }
+      };
+
+      // preconditioner z ≈ H⁻¹ r.
+      peclet::core::solver::Coloring col;
+      std::vector<Index> colIdxHost;
+      if (prec == Precond::ColoredGS) {
+        col = peclet::core::solver::greedyColoring(ostart, onbr, (Index)nD);
+        colIdxHost = detail::toHostVecT<Index>(col.idx);
+      }
+      // Smoothed-aggregation AMG: rebuilt each Newton step (H moves with the geometry) from the
+      // same assembled Hessian CSR. Nodal aggregation over the 3-DOF-per-seed position blocks (the
+      // weighted path segregates the N weight DOFs after the 3N positions, so it falls back to
+      // scalar aggregation, s=1 — correct, just not block-aware; a block-aware weighted variant is
+      // a later refinement). One V-cycle per CG iteration keeps the iteration count flat as N
+      // grows.
+      peclet::core::solver::GraphAMG amg;
+      if (prec == Precond::GraphAMG) {
+        peclet::core::solver::HostCsrOp Aop;
+        Aop.n = nD;
+        Aop.diag = Hdiag;
+        Aop.start.assign((std::size_t)nD + 1, 0);
+        for (int i = 0; i < nD; ++i) {
+          for (Index k = Hstart[i]; k < Hstart[i + 1]; ++k)
+            if (Hcol[k] != i) {
+              Aop.nbr.push_back(Hcol[k]);
+              Aop.coef.push_back(Hval[k]);
+            }
+          Aop.start[(std::size_t)i + 1] = (Index)Aop.nbr.size();
+        }
+        peclet::core::solver::AmgParams ap;
+        ap.ndofPerNode = Weighted ? 1 : 3;
+        amg.build(Aop, ap);
+      }
+      auto precond = [&](const std::vector<double>& r, std::vector<double>& z) {
+        if (prec == Precond::Jacobi) {
+          for (int i = 0; i < nD; ++i)
+            z[i] = std::fabs(Hdiag[i]) > 1e-30 ? r[i] / Hdiag[i] : r[i];
+          return;
+        }
+        if (prec == Precond::GraphAMG) {
+          amg.apply(r, z);
+          return;
+        }
+        // symmetric multicolour Gauss–Seidel (forward + backward sweep), z = 0 start.
+        std::fill(z.begin(), z.end(), 0.0);
+        auto sweep = [&](bool forward) {
+          for (int ci = 0; ci < col.nColors; ++ci) {
+            const int cc = forward ? ci : col.nColors - 1 - ci;
+            for (Index t = col.hStart[cc]; t < col.hStart[cc + 1]; ++t) {
+              const Index i = colIdxHost[t];
+              double s = r[i];
+              for (Index k = Hstart[i]; k < Hstart[i + 1]; ++k)
+                if (Hcol[k] != i)
+                  s -= Hval[k] * z[Hcol[k]];
+              if (std::fabs(Hdiag[i]) > 1e-30)
+                z[i] = s / Hdiag[i];
+            }
+          }
+        };
+        sweep(true);
+        sweep(false);
+      };
+
+      // Jacobi-/GS-preconditioned CG for H dq = −g.
+      std::fill(dq.begin(), dq.end(), 0.0);
+      std::vector<double> rr(nD), z(nD), p(nD), Ap(nD);
+      for (int i = 0; i < nD; ++i)
+        rr[i] = -g[i];
+      precond(rr, z);
+      p = z;
+      rz = 0;
+      for (int i = 0; i < nD; ++i)
+        rz += rr[i] * z[i];
+      rz0 = rz;
+      for (int k = 0; k < cgIters && rz > 1e-18 * rz0; ++k) {
+        matvec(p, Ap);
+        double pAp = 0;
+        for (int i = 0; i < nD; ++i)
+          pAp += p[i] * Ap[i];
+        if (pAp <= 0)
+          break;
+        const double a = rz / pAp;
+        for (int i = 0; i < nD; ++i) {
+          dq[i] += a * p[i];
+          rr[i] -= a * Ap[i];
+        }
+        precond(rr, z);
+        double rzn = 0;
+        for (int i = 0; i < nD; ++i)
+          rzn += rr[i] * z[i];
+        const double beta = rzn / rz;
+        for (int i = 0; i < nD; ++i)
+          p[i] = z[i] + beta * p[i];
+        rz = rzn;
+      }
+    }  // else (Gauss-Newton CG path)
+
+    // Armijo backtracking on the TOTAL energy E + barrier along dq.
+    double gdq = 0;
+    for (int i = 0; i < nD; ++i)
+      gdq += g[i] * dq[i];
+    const double Ecur = G.E + barrierE(G, muCur);
+    std::vector<Real> q, qtry, xt, wt;
+    pack(pos, weight, q);
     double alpha = 1.0;
-    const bool accepted = detail::armijoBacktrack(P, pos, weight, G, g, dq, muCur, alpha);
+    bool accepted = false;
+    Geo Gt;
+    for (int bt = 0; bt < 24; ++bt) {
+      qtry.resize(nD);
+      for (int i = 0; i < nD; ++i)
+        qtry[i] = q[i] + (Real)(alpha * dq[i]);
+      unpack(qtry, xt, wt);
+      build(xt, wt, Gt);
+      const double Etry = Gt.E + barrierE(Gt, muCur);
+      // Validity gate. With the barrier on (μ>0) a collapsed trial has Etry=+∞ ⇒ rejected by
+      // isfinite, so feasibility (all V>0) is enforced automatically. With no barrier: NoSdf
+      // requires nBad==0; the SDF-without-barrier case accepts on the energy decrease alone.
+      const bool cellsValid =
+          (muCur > 0.0) ? std::isfinite(Etry) : (kHasSdf ? std::isfinite(Gt.E) : (Gt.nBad == 0));
+      if (cellsValid && Etry <= Ecur + 1e-4 * alpha * gdq) {
+        pos = xt;
+        if constexpr (Weighted)
+          weight = wt;
+        G = Gt;
+        accepted = true;
+        break;
+      }
+      alpha *= 0.5;
+    }
     if (verbose)
       std::printf("      prec=%s cg rz %.2e->%.2e  alpha=%.4f\n",
                   prec == Precond::Jacobi ? "jac" : "cgs", rz0, rz, alpha);
