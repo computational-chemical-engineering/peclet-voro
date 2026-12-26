@@ -252,6 +252,11 @@ if(PECLET_VORO_KOKKOS)
                COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_voro.py)
       set_tests_properties(test_voro_python PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR};OMP_PROC_BIND=false")
+      add_test(NAME test_flow_long_box
+               COMMAND ${Python_EXECUTABLE}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_flow_long_box.py)
+      set_tests_properties(test_flow_long_box PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR};OMP_PROC_BIND=false")
     endif()
   endif()
 endif()

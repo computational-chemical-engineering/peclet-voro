@@ -424,6 +424,25 @@ int main(int argc, char** argv) {
         bad = 1;
     }
   }
+  // ---- (I) three different box lengths: the Power chain takes the nearest image per axis ------
+  {
+    const int N = 3000;
+    const Real L[3] = {1, 1.2, 0.7}, h = std::cbrt(L[0] * L[1] * L[2] / N);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<Real> U(0, 1);
+    std::vector<Real> pos(3 * N), w(N);
+    std::vector<int> type(N);
+    for (int i = 0; i < 3 * N; ++i)
+      pos[i] = L[i % 3] * U(rng);
+    for (int i = 0; i < N; ++i) {
+      w[i] = 0.05 * h * h * U(rng);
+      type[i] = pos[3 * i + 1] < 0.4 ? 1 : 0;
+    }
+    for (const auto& [name, kind] : {std::pair{"(I) interface FD (Power, long box)", 0},
+                                     std::pair{"(I) facet tension FD (Power, long box)", 4}})
+      if (!fdCheck<Power>(name, kind, pos, w, type, 1.0, L, N, NoSdf{}, rng, 24, 1e-5))
+        bad = 1;
+  }
   // ---- (H) track B: Lloyd energy exact on a cubic lattice, FD-exact on the random mesh; the
   // facet-tension term FD-exact --------------------------------------------------------------
   {
