@@ -29,17 +29,17 @@ namespace detail {
 constexpr int kMaxLocalFacets = 50;
 
 /// Route cell i's per-facet gradient `gl` (3 per local facet, nf facets) to the DOFs. `pos` /
-/// `weight` / `L` feed the weighted policy's chain (unused by Voronoi; pass empty views).
+/// `weight` / `box` (the three periodic lengths) feed the weighted policy's chain (unused by
+/// Voronoi; pass empty views).
 template <class Real, class Policy, class Sdf>
 KOKKOS_INLINE_FUNCTION void routeCellGradient(
     const TessellationView<Real>& view, int i, const Real* gl, int nf,
     const Kokkos::View<Real*, peclet::core::MemSpace>& pos,
-    const Kokkos::View<Real*, peclet::core::MemSpace>& weight, Real L, const Sdf& sdf,
-    const Kokkos::View<Real*, peclet::core::MemSpace>& force,
+    const Kokkos::View<Real*, peclet::core::MemSpace>& weight, const Kokkos::Array<Real, 3>& box,
+    const Sdf& sdf, const Kokkos::View<Real*, peclet::core::MemSpace>& force,
     const Kokkos::View<Real*, peclet::core::MemSpace>& forceW) {
   const int N = view.numCells();
   const int b = view.facetBegin(i);
-  const Real Lh = Real(0.5) * L;
   Real fSelf[3] = {Real(0), Real(0), Real(0)};
   Real fwSelf = Real(0);
   double gw[3] = {0.0, 0.0, 0.0};
@@ -67,7 +67,8 @@ KOKKOS_INLINE_FUNCTION void routeCellGradient(
       const Real s[3] = {sx, sy, sz};
       for (int d = 0; d < 3; ++d) {
         Real rr = pos(3 * j + d) - s[d];
-        rr = rr > Lh ? rr - L : (rr < -Lh ? rr + L : rr);
+        const Real Ld = box[d], Lh = Real(0.5) * Ld;
+        rr = rr > Lh ? rr - Ld : (rr < -Lh ? rr + Ld : rr);
         r[d] = rr;
       }
       rho = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];

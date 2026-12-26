@@ -41,12 +41,13 @@ template <class Real, class Policy = Voronoi, class Sdf = NoSdf>
 void volumeGradientForce(const TessellationView<Real>& view,
                          const Kokkos::View<Real*, peclet::core::MemSpace>& dEdV,
                          const Kokkos::View<Real*, peclet::core::MemSpace>& pos,
-                         const Kokkos::View<Real*, peclet::core::MemSpace>& weight, Real L,
+                         const Kokkos::View<Real*, peclet::core::MemSpace>& weight, const Real L[3],
                          const Kokkos::View<Real*, peclet::core::MemSpace>& force,
                          const Kokkos::View<Real*, peclet::core::MemSpace>& forceW = {},
                          const Sdf& sdf = Sdf{}) {
   using Exec = peclet::core::ExecSpace;
   const int N = view.numCells();
+  const Kokkos::Array<Real, 3> box{L[0], L[1], L[2]};
   Kokkos::parallel_for(
       "energy.volume", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(const int i) {
         const Real de = dEdV(i);
@@ -67,7 +68,7 @@ void volumeGradientForce(const TessellationView<Real>& view,
               gl[3 * k + c] = Real(2) * de * view.connect(f, c);
           }
         }
-        detail::routeCellGradient<Real, Policy>(view, i, gl, nf, pos, weight, L, sdf, force,
+        detail::routeCellGradient<Real, Policy>(view, i, gl, nf, pos, weight, box, sdf, force,
                                                 forceW);
         if (fd)
           for (int c = 0; c < 3; ++c)

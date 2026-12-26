@@ -724,7 +724,7 @@ InterfaceResult interfaceMinimize(std::vector<Real>& pos, const std::vector<int>
                                                    /*withAreaGrad=*/true);
     Kokkos::deep_copy(dforce, Real(0));
     E = (double)energy::interfaceEnergyForce<Real, Voronoi, Sdf>(res.view, dtype, dten, nTypes,
-                                                                 dpos, dw, L[0], dforce, {}, sdf);
+                                                                 dpos, dw, Larr, dforce, {}, sdf);
     auto gh = detail::toHostVec<Real>(dforce);
     g.assign(gh.begin(), gh.end());
   };

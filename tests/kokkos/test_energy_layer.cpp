@@ -88,7 +88,7 @@ static double energyForce(int kind, const std::vector<Real>& x, const std::vecto
     Kokkos::deep_copy(Kokkos::subview(ten, 1), sigma);
     Kokkos::deep_copy(Kokkos::subview(ten, 2), sigma);
     E = peclet::voro::energy::interfaceEnergyForce<Real, Policy, Sdf>(res.view, dtype, ten, 2, dpos,
-                                                                      dw, L[0], force, forceW, sdf);
+                                                                      dw, L, force, forceW, sdf);
   } else if (kind == 1) {  // per-species wall tension: σ_s(0) = 0, σ_s(1) = sigma (wetting)
     Kokkos::View<int*, Mem> dtype("type", N);
     Kokkos::deep_copy(dtype, Kokkos::View<const int*, Kokkos::HostSpace>(type.data(), N));
@@ -96,12 +96,12 @@ static double energyForce(int kind, const std::vector<Real>& x, const std::vecto
     Kokkos::deep_copy(ss, Real(0));
     Kokkos::deep_copy(Kokkos::subview(ss, 1), sigma);
     E = peclet::voro::energy::wallEnergyForce<Real, Policy, Sdf>(res.view, dtype, ss, sdf, dpos, dw,
-                                                                 L[0], force, forceW);
+                                                                 L, force, forceW);
   } else if (kind == 3) {  // Lloyd (centroidal) energy
     E = peclet::voro::energy::lloydEnergyForce<Real>(res.view, dpos, sigma, force);
   } else if (kind == 4) {  // uniform facet tension
     E = peclet::voro::energy::facetTensionEnergyForce<Real, Policy, Sdf>(res.view, sigma, dpos, dw,
-                                                                         L[0], force, forceW, sdf);
+                                                                         L, force, forceW, sdf);
   } else {
     auto vol = down(res.view.cellVolume);
     const Real Vref = (L[0] * L[1] * L[2]) / N;
@@ -112,7 +112,7 @@ static double energyForce(int kind, const std::vector<Real>& x, const std::vecto
       de[i] = peclet::voro::energy::dTargetVolume<Real>(vol[i], Vref);
     }
     peclet::voro::energy::volumeGradientForce<Real, Policy, Sdf>(res.view, up(de, "de"), dpos, dw,
-                                                                 L[0], force, forceW, sdf);
+                                                                 L, force, forceW, sdf);
   }
   f = down(force);
   fw = W ? down(forceW) : std::vector<Real>{};

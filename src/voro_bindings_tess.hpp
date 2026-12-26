@@ -274,15 +274,15 @@ class Tess : public peclet::core::python::Releasable {
             eLloyd = peclet::voro::energy::lloydEnergyForce<real_t>(view, pos_, lloyd, force);
           if (facet_tension != 0)
             eTen = peclet::voro::energy::facetTensionEnergyForce<real_t, Policy>(
-                view, facet_tension, pos_, weight_, L_[0], force, forceW, mt.sdf);
+                view, facet_tension, pos_, weight_, Larr, force, forceW, mt.sdf);
           eIf = peclet::voro::energy::interfaceEnergyForce<real_t, Policy>(
-              view, dtype, dten, nT, pos_, weight_, L_[0], force, forceW, mt.sdf);
+              view, dtype, dten, nT, pos_, weight_, Larr, force, forceW, mt.sdf);
           if (dsw.extent(0) > 0)
             eWall = peclet::voro::energy::wallEnergyForce<real_t, Policy>(
-                view, dtype, dsw, mt.sdf, pos_, weight_, L_[0], force, forceW);
+                view, dtype, dsw, mt.sdf, pos_, weight_, Larr, force, forceW);
           if (dde.extent(0) > 0)
             peclet::voro::energy::volumeGradientForce<real_t, Policy>(view, dde, pos_, weight_,
-                                                                      L_[0], force, forceW, mt.sdf);
+                                                                      Larr, force, forceW, mt.sdf);
         },
         mt_);
     nb::dict d;

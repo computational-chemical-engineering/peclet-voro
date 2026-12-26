@@ -41,11 +41,12 @@ Real wallEnergyForce(const TessellationView<Real>& view,
                      const Kokkos::View<int*, peclet::core::MemSpace>& types,
                      const Kokkos::View<Real*, peclet::core::MemSpace>& sigmaS, const Sdf& sdf,
                      const Kokkos::View<Real*, peclet::core::MemSpace>& pos,
-                     const Kokkos::View<Real*, peclet::core::MemSpace>& weight, Real L,
+                     const Kokkos::View<Real*, peclet::core::MemSpace>& weight, const Real L[3],
                      const Kokkos::View<Real*, peclet::core::MemSpace>& force,
                      const Kokkos::View<Real*, peclet::core::MemSpace>& forceW = {}) {
   using Exec = peclet::core::ExecSpace;
   const int N = view.numCells();
+  const Kokkos::Array<Real, 3> box{L[0], L[1], L[2]};
   Real E = 0;
   Kokkos::parallel_reduce(
       "energy.wall", Kokkos::RangePolicy<Exec>(0, N),
@@ -76,7 +77,7 @@ Real wallEnergyForce(const TessellationView<Real>& view,
           }
         }
         if (any) {
-          detail::routeCellGradient<Real, Policy>(view, i, gl, nf, pos, weight, L, sdf, force,
+          detail::routeCellGradient<Real, Policy>(view, i, gl, nf, pos, weight, box, sdf, force,
                                                   forceW);
           if (fd)
             for (int c = 0; c < 3; ++c)
