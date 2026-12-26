@@ -80,9 +80,10 @@ struct GhostExchange {
       Kokkos::deep_copy(dSelfIdx, hh);
     }
   }
-  /// Refresh the ghost entries [nOwned, nOwned + nGhost) of an `nc`-component cell field.
+  /// Refresh the ghost entries [nOwned, nOwned + nGhost) of an `nc`-component cell field. A rank
+  /// may send without having ghosts.
   void exchange(const DV<Real>& f, int nc) const {
-    if (!halo || nGhost == 0)
+    if (!halo || (nGhost == 0 && nSend == 0))
       return;
     if (!devicePack) {
       exchangeHost(f, nc);
