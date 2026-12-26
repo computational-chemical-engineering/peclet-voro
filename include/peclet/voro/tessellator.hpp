@@ -64,8 +64,40 @@ enum StatusBit {
   // Informational, NOT a defect: a cut of this cell met (near-)cospherical input — a vertex ON the
   // cutting plane to round-off — and the clip's topology rule decided it (ConvexCell::degenerate,
   // see inconsistentFan / growDisk). The cell is a valid convex cell, exact up to round-off.
-  kDegenerate = 64
+  kDegenerate = 64,
+  // The finished cell (after the SDF clip) reaches beyond the seeds that were examined: a neighbour
+  // may be missing. Always together with kIncomplete, which judges the cell before the SDF clip: a
+  // cell next to a wall may extend far into the solid, where a missing seed does not matter.
+  kUncovered = 128
 };
+
+/// The cells of a build that are not certified.
+struct UncertifiedCells {
+  long reachExceeded = 0;  ///< a search reach beyond half the box (kReachExceeded)
+  long uncovered = 0;      ///< a neighbour may be missing (kUncovered)
+  long overflow = 0;       ///< a capacity was reached (kOverflow)
+  bool any() const { return reachExceeded > 0 || uncovered > 0 || overflow > 0; }
+};
+
+/// Number of cells of `status[0..n)` with one of the bits `bits`.
+inline long countStatus(const Kokkos::View<int*, peclet::core::MemSpace>& status, int n, int bits) {
+  long count = 0;
+  Kokkos::parallel_reduce(
+      "tess.countStatus", Kokkos::RangePolicy<peclet::core::ExecSpace>(0, n),
+      KOKKOS_LAMBDA(const int i, long& a) { a += (status(i) & bits) ? 1 : 0; }, count);
+  return count;
+}
+
+inline UncertifiedCells countUncertified(const Kokkos::View<int*, peclet::core::MemSpace>& status,
+                                         int n) {
+  UncertifiedCells u;
+  if (countStatus(status, n, kReachExceeded | kUncovered | kOverflow) > 0) {
+    u.reachExceeded = countStatus(status, n, kReachExceeded);
+    u.uncovered = countStatus(status, n, kUncovered);
+    u.overflow = countStatus(status, n, kOverflow);
+  }
+  return u;
+}
 
 template <class Real>
 struct TessellatorResult {
@@ -265,9 +297,10 @@ struct CellBuilder {
   Kokkos::View<Real*, MemSpace> oArea, oDV, oConn;
   Kokkos::View<int*, MemSpace> facetCursor;
   // Grid scalars.
-  Real icx, icy, icz, Lx, Ly, Lz, minCsz;
-  Real wMaxAll;  // global max weight (Power only) — bounds the weight-aware worklist reach
-  int dimx, dimy, dimz, sw, nOff, wlS;
+  Real icx, icy, icz, Lx, Ly, Lz;
+  Real coverage;  // TessGrid::coverage
+  Real wMaxAll;   // global max weight (Power only) — bounds the weight-aware worklist reach
+  int dimx, dimy, dimz, nOff, wlS;
   bool useMorton, haveGid, withForceGeom;
   size_t facetCap;
   Sdf sdf;
@@ -318,6 +351,7 @@ struct CellBuilder {
   // publish: a radical plane's connector is the generator connector relVec(slotOf(pnbr)), not
   // 2·foot. Unused (may be empty) for Voronoi.
   Kokkos::View<int*, MemSpace> slotOf;
+  int nOffFirst = 0;  // TessGrid::nOffFirst
 
   /// Rung A3: publish the per-facet area Jacobians of finalised cell `c` (facets `faces[0..nf)`
   /// at CSR base `base`) into the facet-edge CSR: one atomic reservation on `edgeCursor`, then
@@ -389,6 +423,23 @@ struct CellBuilder {
     return gridCell(rgx, rgy, rgz);
   }
 
+  /// Search with the window of `grid`, which is the grid of this builder with another worklist.
+  void setWindow(const TessGrid<Real>& grid) {
+    wlOff = grid.wlOff;
+    wlRmin = grid.wlRmin;
+    nOff = grid.nOff;
+    nOffFirst = grid.nOffFirst;
+    wlS = grid.wlS;
+    coverage = grid.coverage;
+  }
+
+  /// Whether every seed that can cut `c` was examined. Voronoi: within 2·rmax; Power: within the
+  /// larger weight-aware reach, which counts a heavy far neighbour.
+  KOKKOS_INLINE_FUNCTION bool covered(const Cell& c, Real wSelf) const {
+    return coverage * coverage >
+           PlanePolicy::template blockReachSq<Real>(c.maxVertexRsq(), wSelf, wMaxAll);
+  }
+
   /// Persist an EMPTY cell (seed in the solid / buried power cell) into the topology store: the six
   /// box planes and no triangles, so a later re-eval yields volume 0, a clean certificate and no
   /// faces — instead of the stale pre-emptying topology the store would otherwise keep.
@@ -403,8 +454,8 @@ struct CellBuilder {
 
   /// Finish a built cell: completeness flag (judged on the un-clipped cell), optional SDF
   /// boundary clip, status/volume, and the per-facet CSR write (one atomic reservation into
-  /// the over-buffer). covSq is the attained coverage^2; covSq > 4*rSqMax => complete.
-  KOKKOS_INLINE_FUNCTION void finishCell(Cell& c, int i, Real pix, Real piy, Real piz, Real covSq,
+  /// the over-buffer).
+  KOKKOS_INLINE_FUNCTION void finishCell(Cell& c, int i, Real pix, Real piy, Real piz,
                                          Real wSelf = Real(0)) const {
     if (c.overflow) {
       status(i) = kOverflow;
@@ -415,11 +466,7 @@ struct CellBuilder {
         emitEmptyTopo(i);  // an overflowed cell reads as empty, never as its stale predecessor
       return;
     }
-    // Complete iff the gathered coverage inscribes past the reachability radius. Voronoi:
-    // blockReachSq = 4·rSqMax (unchanged). Power: the larger weight-aware reach, so a cell whose
-    // heavy far neighbour lies beyond the coverage is correctly flagged kIncomplete.
-    const bool incomplete =
-        !(covSq > PlanePolicy::template blockReachSq<Real>(c.maxVertexRsq(), wSelf, wMaxAll));
+    const bool incomplete = !covered(c, wSelf);
     (void)sdf;
     if constexpr (!std::is_same_v<Sdf, NoSdf>) {
       const Real seedW[3] = {pix, piy, piz};
@@ -466,7 +513,7 @@ struct CellBuilder {
     if (empty)
       st |= kEmpty;
     if (incomplete)
-      st |= kIncomplete;
+      st |= covered(c, wSelf) ? kIncomplete : kIncomplete | kUncovered;
     if constexpr (Weighted) {
       // The seed lies outside its own non-empty cell iff some facet plane excludes it (nn < 0):
       // informational, the geometry is exact (independent of the gather order).
@@ -622,76 +669,79 @@ struct CellBuilder {
     // With near-miss emission the worklist reach grows by the margin: a plane can miss the cell
     // by less than the margin while its seed sits beyond the security radius.
     const Real nm = emitNear ? nearMargin : Real(0);
-    for (int g = 0; g < nOff && !c.overflow && !emptied; ++g) {
-      if constexpr (Weighted) {
-        const Real rr = Kokkos::sqrt(reachSq) + Real(2) * nm;
-        if (wlRmin(base + g) > rr * rr)
-          break;
-      } else {
-        // sorted ⇒ rest are farther; cell closed. Break radius² = 4·rSqMax = 2·secR2, extended to
-        // (2·rmax + 2·margin)² when near-misses are recorded.
-        const Real rr = Kokkos::sqrt(Real(2) * secR2) + Real(2) * nm;
-        if (wlRmin(base + g) > rr * rr)
-          break;
-      }
-      const int gc = worklistCell(base, g, cx, cy, cz);
-      for (int q = cellStart(gc); q < cellStart(gc + 1) && !c.overflow && !emptied; ++q) {
-        if (q == pi)
-          continue;
-        if (haveGid && gidSorted(q) == gidSorted(pi))
-          continue;
-        // A seed already clipped is a SECOND PERIODIC IMAGE reaching the worklist (a large cell
-        // whose search radius, block-rounded and extended by the near-miss margin, passes half
-        // the box): keep the first, nearest image — the min-image the re-evaluation rebuilds —
-        // and skip the rest, or the resident topology carries two planes for one neighbour and
-        // re-evaluates to a different cell (measured on a wall-hugging cell: 1.24e-3 vs 2.3e-4).
-        {
-          const int id = binned(q);
-          bool dup = false;
-          for (int k = 6; k < c.np && !dup; ++k)
-            dup = (c.pnbr[k] == id);
-          if (dup)
-            continue;
-        }
-        // record the examined neighbour as a skin candidate (within the worklist's security reach),
-        // capped.
-        if (emitCand && ncRec < candCap)
-          oCand[(size_t)i * candCap + ncRec++] = binned(q);
-        Real pv[3];
-        relVec(q, pix, piy, piz, pv);
-        Real wNbr = Real(0);
-        if constexpr (Weighted)
-          wNbr = wSorted(q);
-        const Real off = PlanePolicy::template offsetFromRel<Real>(pv, wSelf, wNbr);
+    for (int list = 0; list < 2; ++list) {
+      const int listEnd = list == 0 ? nOffFirst : nOff;
+      for (int g = list == 0 ? 0 : nOffFirst; g < listEnd && !c.overflow && !emptied; ++g) {
         if constexpr (Weighted) {
-          // Power: d = ½(|r|²+w_i−w_j) may be ≤ 0 (the seed lies outside this half-space); the
-          // clip stores the plane sign-safe, and a plane that takes every vertex empties the cell.
-          // Conservative cull, d > 0 only: r·v ≤ |r|·√rSqMax, so |r|²·rSqMax ≤ d² ⇒ no cut.
-          const Real rho = pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2];
-          if (!emitNear && off > Real(0) && rho * c.maxVertexRsq() <= off * off)
-            continue;  // provably beyond reach
-          Real gap;
-          if (c.clip(pv, off, binned(q), emitNear ? &gap : nullptr)) {
-            if (c.nt == 0) {  // the power cell is empty: stop the gather
-              emptied = true;
-              break;
-            }
-            reachSq = PlanePolicy::template blockReachSq<Real>(c.maxVertexRsq(), wSelf, wMaxAll);
-          } else if (emitNear && gap > -nm) {
-            if (nnRec < nearCap)
-              oNear[(size_t)i * nearCap + nnRec] = binned(q);
-            ++nnRec;
-          }
+          const Real rr = Kokkos::sqrt(reachSq) + Real(2) * nm;
+          if (wlRmin(base + g) > rr * rr)
+            break;
         } else {
-          if (!emitNear && off >= secR2)
-            continue;  // beyond the radius: cannot cut (bisector certificate)
-          Real gap;
-          if (c.clip(pv, off, binned(q), emitNear ? &gap : nullptr)) {
-            secR2 = Real(2) * c.maxVertexRsq();
-          } else if (emitNear && gap > -nm) {
-            if (nnRec < nearCap)
-              oNear[(size_t)i * nearCap + nnRec] = binned(q);
-            ++nnRec;
+          // sorted ⇒ rest are farther; cell closed. Break radius² = 4·rSqMax = 2·secR2, extended to
+          // (2·rmax + 2·margin)² when near-misses are recorded.
+          const Real rr = Kokkos::sqrt(Real(2) * secR2) + Real(2) * nm;
+          if (wlRmin(base + g) > rr * rr)
+            break;
+        }
+        const int gc = worklistCell(base, g, cx, cy, cz);
+        for (int q = cellStart(gc); q < cellStart(gc + 1) && !c.overflow && !emptied; ++q) {
+          if (q == pi)
+            continue;
+          if (haveGid && gidSorted(q) == gidSorted(pi))
+            continue;
+          // A seed already clipped is a SECOND PERIODIC IMAGE reaching the worklist (a large cell
+          // whose search radius, block-rounded and extended by the near-miss margin, passes half
+          // the box): keep the first, nearest image — the min-image the re-evaluation rebuilds —
+          // and skip the rest, or the resident topology carries two planes for one neighbour and
+          // re-evaluates to a different cell (measured on a wall-hugging cell: 1.24e-3 vs 2.3e-4).
+          {
+            const int id = binned(q);
+            bool dup = false;
+            for (int k = 6; k < c.np && !dup; ++k)
+              dup = (c.pnbr[k] == id);
+            if (dup)
+              continue;
+          }
+          // record the examined neighbour as a skin candidate (within the worklist's security
+          // reach), capped.
+          if (emitCand && ncRec < candCap)
+            oCand[(size_t)i * candCap + ncRec++] = binned(q);
+          Real pv[3];
+          relVec(q, pix, piy, piz, pv);
+          Real wNbr = Real(0);
+          if constexpr (Weighted)
+            wNbr = wSorted(q);
+          const Real off = PlanePolicy::template offsetFromRel<Real>(pv, wSelf, wNbr);
+          if constexpr (Weighted) {
+            // Power: d = ½(|r|²+w_i−w_j) may be ≤ 0 (the seed lies outside this half-space); the
+            // clip stores the plane sign-safe, and a plane that takes every vertex empties the
+            // cell. Conservative cull, d > 0 only: r·v ≤ |r|·√rSqMax, so |r|²·rSqMax ≤ d² ⇒ no cut.
+            const Real rho = pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2];
+            if (!emitNear && off > Real(0) && rho * c.maxVertexRsq() <= off * off)
+              continue;  // provably beyond reach
+            Real gap;
+            if (c.clip(pv, off, binned(q), emitNear ? &gap : nullptr)) {
+              if (c.nt == 0) {  // the power cell is empty: stop the gather
+                emptied = true;
+                break;
+              }
+              reachSq = PlanePolicy::template blockReachSq<Real>(c.maxVertexRsq(), wSelf, wMaxAll);
+            } else if (emitNear && gap > -nm) {
+              if (nnRec < nearCap)
+                oNear[(size_t)i * nearCap + nnRec] = binned(q);
+              ++nnRec;
+            }
+          } else {
+            if (!emitNear && off >= secR2)
+              continue;  // beyond the radius: cannot cut (bisector certificate)
+            Real gap;
+            if (c.clip(pv, off, binned(q), emitNear ? &gap : nullptr)) {
+              secR2 = Real(2) * c.maxVertexRsq();
+            } else if (emitNear && gap > -nm) {
+              if (nnRec < nearCap)
+                oNear[(size_t)i * nearCap + nnRec] = binned(q);
+              ++nnRec;
+            }
           }
         }
       }
@@ -732,12 +782,39 @@ struct CellBuilder {
       oCandCnt(i) = ncRec;
     if (emitNear)
       oNearCnt(i) = nnRec > nearCap ? nearCap + 1 : nnRec;  // nearCap+1 = overflow marker
-    // Completeness uses the conservative inscribed-sphere coverage (sw·minCsz)², the same
-    // criterion the legacy gather used: complete iff (sw·minCsz)² > 4·rSqMax.
-    const Real covSq = Real(sw) * minCsz * Real(sw) * minCsz;
-    finishCell(c, i, pix, piy, piz, covSq, wSelf);
+    finishCell(c, i, pix, piy, piz, wSelf);
   }
 };
+
+/// Build the cells of the grid-sorted slots [0, numSlots) whose original index is below `nBuild`;
+/// with `onlyIncomplete` those of them that an earlier launch marked kIncomplete.
+template <class Builder>
+void launchCellBuild(const Builder& op, int numSlots, int nBuild, bool onlyIncomplete) {
+  Kokkos::parallel_for(
+      "tess.build", Kokkos::RangePolicy<peclet::core::ExecSpace>(0, numSlots),
+      KOKKOS_LAMBDA(const int pi) {
+        const int i = op.binned(pi);
+        if (i >= nBuild)
+          return;  // candidate-only seed: skip its cell
+        if (onlyIncomplete && !(op.status(i) & kIncomplete))
+          return;
+        op.buildCell(pi);
+      });
+}
+
+/// All cells of a build: with the window of `grid`, and where that was cut to fit the box and is
+/// too small for a cell, that cell again with `wholeBoxWindow`.
+template <class Real, class Builder>
+void buildAllCells(const Builder& op, const TessGrid<Real>& grid, WorklistCache<Real>* wlc,
+                   int nBuild) {
+  launchCellBuild(op, grid.N, nBuild, false);
+  if (grid.windowCut &&
+      countStatus(op.status, static_cast<int>(op.status.extent(0)), kIncomplete) > 0) {
+    Builder wide = op;
+    wide.setWindow(wholeBoxWindow(grid, wlc));
+    launchCellBuild(wide, grid.N, nBuild, true);
+  }
+}
 
 /// Copy a per-facet array of `stride` entries from a cell-contiguous over-buffer (cell i's
 /// facets at `from(i)`) to a CSR at `to(i)`, `count(i)` facets per cell — the cold build's
@@ -823,20 +900,14 @@ struct TessOverBuffers {
 /// The cold build pass: one thread per grid-sorted slot (candidate-only seeds skipped). When the
 /// facet or edge over-buffer estimate was too small, the cursors hold the exact demand: re-allocate
 /// at that size and rebuild (at most twice). Returns the number of rebuilds.
-template <class Real, class Builder, class BinnedView>
-int runCellBuild(Builder& op, TessOverBuffers<Real>& bufs, BinnedView binnedV0, int nBuildL, int N,
-                 bool prof) {
+template <class Real, class Builder>
+int runCellBuild(Builder& op, TessOverBuffers<Real>& bufs, const TessGrid<Real>& grid,
+                 WorklistCache<Real>* wlc, int nBuild, bool prof) {
   using MemSpace = peclet::core::MemSpace;
-  using Exec = peclet::core::ExecSpace;
   int nFacetsRaw = 0, nEdgesRaw = 0;
   int overBufferRebuilds = 0;
   for (int attempt = 0;; ++attempt) {
-    Kokkos::parallel_for(
-        "tess.build", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(const int pi) {
-          if (binnedV0(pi) >= nBuildL)
-            return;  // candidate-only seed: skip its cell
-          op.buildCell(pi);
-        });
+    buildAllCells(op, grid, wlc, nBuild);
     Kokkos::deep_copy(nFacetsRaw, Kokkos::subview(bufs.facetCursor, 0));
     if (bufs.withAreaGrad)
       Kokkos::deep_copy(nEdgesRaw, Kokkos::subview(bufs.edgeCursor, 0));
@@ -1066,7 +1137,9 @@ void printMaxFacets(const Kokkos::View<int*, peclet::core::MemSpace>& facetCount
  *                 (may be empty) when Weighted == false.
  * @param N        number of seeds.
  * @param L        periodic box extent.
- * @param sw       grid-block half-width (default 4; coverage = sw·cellSize).
+ * @param sw       grid-block half-width (default 4; coverage = sw·cellSize). In a box with few grid
+ *                 cells on an axis it is cut to fit; a cell that reaches further is then built
+ *                 with all seeds within half the box (wholeBoxWindow).
  * @param densityCount  seed count to derive the grid spacing from (cellSize ~
  *                 mean spacing). Defaults to N. In the distributed case the seeds
  *                 are a clustered owned+ghost subset, so pass the GLOBAL count to
@@ -1125,12 +1198,8 @@ TessellatorResult<Real> buildTessellation(
   // both this cold build and the moving-point subset gather (device/subset_gather.hpp); pure code
   // motion, so the cold-build output is byte-for-byte unchanged.
   auto grid = buildTessGrid<Real, Weighted>(posFlat, weight, N, L, sw, densityCount, gid, wlc);
-  // The window the grid was actually built with: buildTessGrid clamps sw to (minDim-1)/2-1 on a
-  // coarse grid (N ≲ 1300 at sw = 4), and the completeness flag below must judge against the
-  // walked window, not the requested one.
-  sw = grid.sw;
   const Real Lx = grid.Lx, Ly = grid.Ly, Lz = grid.Lz;
-  const Real icx = grid.icx, icy = grid.icy, icz = grid.icz, minCsz = grid.minCsz;
+  const Real icx = grid.icx, icy = grid.icy, icz = grid.icz, coverage = grid.coverage;
   const int dimx = grid.dimx, dimy = grid.dimy, dimz = grid.dimz;
   const int nOff = grid.nOff, wlS = grid.wlS;
   const bool useMorton = grid.useMorton;
@@ -1178,7 +1247,7 @@ TessellatorResult<Real> buildTessellation(
     oWallDA = Kokkos::View<Real*, MemSpace>("cellWallDA", (size_t)N * 3);
   }
   if (prof)
-    std::fprintf(stderr, "[worklist] sw=%d nOff=%d\n", sw, nOff);
+    std::fprintf(stderr, "[worklist] sw=%d nOff=%d\n", grid.sw, nOff);
 
   // Build each cell: one thread per cell (RangePolicy), the compact ConvexCell in the
   // per-thread frame, the cut applied on the fly. Same path on every backend (ConvexCell is
@@ -1219,12 +1288,11 @@ TessellatorResult<Real> buildTessellation(
                                                          Lx,
                                                          Ly,
                                                          Lz,
-                                                         minCsz,
+                                                         coverage,
                                                          wMaxAll,
                                                          dimx,
                                                          dimy,
                                                          dimz,
-                                                         sw,
                                                          nOff,
                                                          wlS,
                                                          useMorton,
@@ -1259,9 +1327,7 @@ TessellatorResult<Real> buildTessellation(
                                                          oWallDA,
                                                          bufs.oMoment2,
                                                          grid.slotOf};
-  const int nBuildL = nBuildEff;
-  auto binnedV0 = grid.binned;
-  const int overBufferRebuilds = detail::runCellBuild(op, bufs, binnedV0, nBuildL, N, prof);
+  const int overBufferRebuilds = detail::runCellBuild(op, bufs, grid, wlc, nBuildEff, prof);
 
   if (prof) {
     Kokkos::fence();

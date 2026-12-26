@@ -304,7 +304,8 @@ early-out.
 **Validity diagnostics (rung A2a).** `Tessellation.build(positions, strict=False)` warns (raises
 if strict) when the result is not a guaranteed-exact partition — buried power cells (a seed
 outside its own cell, which the engine empties; never for w = r² of non-overlapping spheres),
-a search reach beyond half the box (min-image invalid), overflowed cells — and
+a search reach beyond half the box (min-image invalid) or beyond the search window, overflowed
+cells — and `step` and `FlowSolver` warn likewise;
 `diagnostics.build_report()` returns the counts (`StatusBit` kBuried / kReachExceeded).
 
 **Certificate completeness (engine hardening, 2026-09-03).** The seed-local certificate of the

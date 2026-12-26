@@ -79,7 +79,8 @@ struct BuildReport {
   long reachExceeded = 0;  ///< cells whose search reach passed half the box (min-image invalid)
   long empty = 0;          ///< cells with no volume (in-solid seeds + empty power cells)
   long overflow = 0;       ///< cells that hit a capacity (planes / triangles / facets)
-  long incomplete = 0;     ///< cells whose coverage did not close
+  long incomplete = 0;     ///< cells that reached beyond the seeds examined, before the SDF clip
+  long uncovered = 0;      ///< those that still do after it: a neighbour may be missing
   long degenerate = 0;     ///< cells cut through a (near-)cospherical vertex (kDegenerate; valid)
   int overBufferRebuilds = 0;  ///< over-buffer misses of the build (TessellatorResult)
 };
@@ -161,8 +162,14 @@ struct MovingTessellation {
               ///< on a gate-rebuild so a sustained high-churn regime stays on the brute cert).
   bool useLocalNow = false;  ///< this step's certify uses the local cert (= localCert && adjFresh)
 
-  Kokkos::View<int*, Mem> lastStatus;  ///< per-cell StatusBit mask of the last cold (re)build
-  /// A2a validity diagnostics of the last cold (re)build (counts over the maintained cells).
+  /// Per-cell StatusBit mask of the last cold (re)build, and of its last gather for a cell that a
+  /// step gathered since.
+  Kokkos::View<int*, Mem> lastStatus;
+  /// The maintained cells that are not certified, by `lastStatus`.
+  UncertifiedCells uncertified() const {
+    return lastStatus.extent(0) == 0 ? UncertifiedCells{} : countUncertified(lastStatus, nProc);
+  }
+  /// A2a validity diagnostics, the counts of `lastStatus` over the maintained cells.
   BuildReport report() const {
     BuildReport r;
     if (lastStatus.extent(0) == 0)
@@ -175,11 +182,14 @@ struct MovingTessellation {
       r.empty += (s & kEmpty) ? 1 : 0;
       r.overflow += (s & kOverflow) ? 1 : 0;
       r.incomplete += (s & kIncomplete) ? 1 : 0;
+      r.uncovered += (s & kUncovered) ? 1 : 0;
       r.degenerate += (s & kDegenerate) ? 1 : 0;
     }
     r.overBufferRebuilds = lastOverBufferRebuilds;
     return r;
   }
+
+  WorklistCache<Real> worklists;  ///< of this box and number of cells
 
   Store store;
   Kokkos::View<Real*, Mem> vol;     // N : cell volumes (the published geometry scalar)
@@ -305,7 +315,7 @@ struct MovingTessellation {
     auto res = buildTessellation<Real, Weighted, Sdf>(
         pos, weight, N, L, sw, densityCount, gd, sdf, /*withForceGeom=*/false, nBuild, store.np,
         store.nt, store.pnbr, store.tri, /*outCand=*/{}, /*outCandCnt=*/{}, /*candCap=*/0,
-        /*wlc=*/nullptr, wall, /*withAreaGrad=*/false, emitNear ? near : Kokkos::View<int*, Mem>{},
+        &worklists, wall, /*withAreaGrad=*/false, emitNear ? near : Kokkos::View<int*, Mem>{},
         emitNear ? nearCnt : Kokkos::View<int*, Mem>{}, emitNear ? kNearCap : 0,
         nearMarginFrac * skin, /*withWallFD=*/false, /*withMoments=*/false, profile);
     nearFresh = emitNear;
@@ -690,10 +700,12 @@ struct MovingTessellation {
     // TrackAdj gather: clip stitches the edge adjacency incrementally; the builder derives the cert
     // plane set from it (computePoke4, no findSharing) into store.poke4, so the local cert stays
     // valid for the gathered cells with no separate maintenance pass.
-    subsetGather<Real, Weighted, true, Sdf>(grid, wl, n, store.np, store.nt, store.pnbr, store.tri,
-                                            vol, store.poke4, sdf, /*withForceGeom=*/false, wall,
-                                            near, nearCnt, useNearMiss ? kNearCap : 0,
-                                            nearMarginFrac * skin);
+    auto gathered = subsetGather<Real, Weighted, true, Sdf>(
+        grid, wl, n, store.np, store.nt, store.pnbr, store.tri, vol, store.poke4, sdf,
+        /*withForceGeom=*/false, wall, near, nearCnt, useNearMiss ? kNearCap : 0,
+        nearMarginFrac * skin, &worklists);
+    auto status = lastStatus;
+    auto newStatus = gathered.status;
     auto W = wl;
     auto rb = rebuilt;
     auto P = pos;
@@ -702,6 +714,7 @@ struct MovingTessellation {
         "mt.markRebuilt", Kokkos::RangePolicy<Exec>(0, n), KOKKOS_LAMBDA(int s) {
           const int i = W(s);
           rb(i) = 1;
+          status(i) = newStatus(i);
           XR(3 * i) = P(3 * i);
           XR(3 * i + 1) = P(3 * i + 1);
           XR(3 * i + 2) = P(3 * i + 2);

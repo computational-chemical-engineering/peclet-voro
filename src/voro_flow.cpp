@@ -24,6 +24,7 @@ class Flow : public peclet::core::python::Releasable {
                                   "') is not a layout; accepted: " + kLayoutList + ".");
     if (!(nu >= real_t(0)))
       throw std::invalid_argument("voro: FlowSolver(viscosity=...) needs viscosity >= 0.");
+    t.report_uncertified();
     m_ = t.face_mesh();
     if (layout == "collocated") {
       co_ = std::make_unique<peclet::voro::fv::CollocatedNS<real_t>>();

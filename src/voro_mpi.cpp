@@ -218,6 +218,7 @@ class DTess : public peclet::core::python::Releasable {
             d.setSdf(scene_.scene);
           d.setWallMode(wallExact_, wallSkinFrac_ * spacing);
           d.establish(ownedPos, ownedGid, ownedW);
+          reportUncertified(d.tess().uncertified());
         },
         dmt_);
     established_ = true;
@@ -238,6 +239,7 @@ class DTess : public peclet::core::python::Releasable {
     auto [regathered, repair] = std::visit(
         [&](auto& d) {
           auto st = d.step(ownedPos);
+          reportUncertified(d.tess().uncertified());
           return std::pair<bool, peclet::voro::RepairStats>(st.regathered, st.repair);
         },
         dmt_);

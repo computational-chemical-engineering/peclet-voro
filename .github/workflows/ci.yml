@@ -1,7 +1,7 @@
 name: CI
 
 # Build the Kokkos (OpenMP + Serial) backend from source (cached), then build peclet.voro + EVERY test
-# under PECLET_VORO_BUILD_TESTS and run them all: the single-rank suite (24, `ctest -LE bench`) in one
+# under PECLET_VORO_BUILD_TESTS and run them all: the single-rank suite (31, `ctest -LE bench`) in one
 # job, the MPI suite (18, label `mpi`, np = 1, 2, 4 oversubscribed) in another. Timing instruments are
 # labelled `bench` and are the only things excluded — nothing is dropped from `ctest -N`. GPU (CUDA/HIP)
 # backends are not exercisable on free runners; the host build is backend-agnostic Kokkos source.

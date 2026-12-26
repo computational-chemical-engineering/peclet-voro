@@ -130,6 +130,7 @@ class Sim : public peclet::core::python::Releasable {
             s.setViscous(peclet::core::toDevice<real_t>(visc_, "visc"),
                          peclet::core::toDevice<real_t>(bulk_, "bulk"));
           }
+          reportUncertified(s.takeUncertified());
         },
         sim_);
     inited_ = true;
@@ -152,7 +153,12 @@ class Sim : public peclet::core::python::Releasable {
       throw std::invalid_argument("voro: step() has no time step — call set_dt(dt) first.");
     if (nsteps < 0)
       throw std::invalid_argument("voro: step(num_steps) needs num_steps >= 0.");
-    std::visit([&](auto& s) { s.step(nsteps, dt_); }, sim_);
+    std::visit(
+        [&](auto& s) {
+          s.step(nsteps, dt_);
+          reportUncertified(s.takeUncertified());
+        },
+        sim_);
   }
 
   nb::ndarray<nb::numpy, real_t> get_positions() {

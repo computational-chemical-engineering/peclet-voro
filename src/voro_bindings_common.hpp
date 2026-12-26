@@ -33,6 +33,7 @@
 #include "peclet/core/python/ndarray_interop.hpp"
 #include "peclet/voro/params.hpp"
 #include "peclet/voro/sdf.hpp"
+#include "peclet/voro/tessellator.hpp"
 
 namespace nb = nanobind;
 using real_t = double;
@@ -263,6 +264,21 @@ void bindSimulation(nb::module_& m);
 #ifdef PECLET_VORO_MPI
 void bindMpi(nb::module_& m);
 #endif
+
+/// Warn (raise if `strict`) when a tessellation has cells that are not certified.
+inline void reportUncertified(const peclet::voro::UncertifiedCells& u, bool strict = false) {
+  if (!u.any())
+    return;
+  const std::string msg =
+      "peclet.voro: the tessellation is not a guaranteed-exact partition: " +
+      std::to_string(u.reachExceeded) + " cell(s) with a search reach beyond half the box " +
+      "(min-image invalid), " + std::to_string(u.uncovered) +
+      " cell(s) that reach beyond the search window (a neighbour may be missing), " +
+      std::to_string(u.overflow) + " overflowed cell(s). See diagnostics.build_report().";
+  if (strict)
+    throw std::runtime_error(msg);
+  nb::module_::import_("warnings").attr("warn")(msg);
+}
 
 }  // namespace peclet::voro::pybind
 

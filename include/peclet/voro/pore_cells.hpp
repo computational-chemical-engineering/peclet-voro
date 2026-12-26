@@ -155,25 +155,20 @@ struct PoreCellGather {
     op.wSorted = grid.wSorted;
     op.gidSorted = grid.gidSorted;
     op.cellStart = grid.cellStart;
-    op.wlOff = grid.wlOff;
-    op.wlRmin = grid.wlRmin;
     op.icx = grid.icx;
     op.icy = grid.icy;
     op.icz = grid.icz;
     op.Lx = grid.Lx;
     op.Ly = grid.Ly;
     op.Lz = grid.Lz;
-    op.minCsz = grid.minCsz;
     op.wMaxAll = Real(0);
     op.dimx = grid.dimx;
     op.dimy = grid.dimy;
     op.dimz = grid.dimz;
-    op.sw = grid.sw;
-    op.nOff = grid.nOff;
-    op.wlS = grid.wlS;
     op.useMorton = grid.useMorton;
     op.haveGid = grid.haveGid;
     op.sdf = sdf;
+    op.setWindow(grid);
     return g;
   }
 
@@ -190,16 +185,32 @@ struct PoreCellGather {
       return kOverflow;
     if (c.empty())
       return kEmpty;
-    // Completeness of the EXPORTED (clipped) cell: every seed that could cut it lies within twice
-    // its reach, and the worklist examined everything within the walked window (grid.sw blocks,
-    // the clamped window the grid was actually built with). The cold build judges the un-clipped
-    // cell, which near a solid extends across the hole the clip removes — a spurious flag here.
-    const Real covSq = Real(op.sw) * op.minCsz * Real(op.sw) * op.minCsz;
-    return (covSq > Voronoi::template blockReachSq<Real>(c.maxVertexRsq(), wSelf, op.wMaxAll))
-               ? kOk
-               : kIncomplete;
+    // Completeness of the EXPORTED (clipped) cell, the cold build's kUncovered: its kIncomplete
+    // judges the un-clipped cell, which near a solid extends across the hole the clip removes — a
+    // spurious flag here.
+    return op.covered(c, wSelf) ? kOk : kIncomplete;
   }
 };
+
+/// The gather with the window of `grid`; where that was cut to fit the box and is too small for a
+/// cell, the gather of all cells with `wholeBoxWindow`.
+template <class Real, class Sdf, int MAXP, int MAXT>
+PoreCellGather<Real, Sdf, MAXP, MAXT> choosePoreGather(const TessGrid<Real>& grid, const Sdf& sdf) {
+  using Gather = PoreCellGather<Real, Sdf, MAXP, MAXT>;
+  const Gather g = Gather::make(grid, sdf);
+  if (!grid.windowCut)
+    return g;
+  int incomplete = 0;
+  Kokkos::parallel_reduce(
+      "pore.window", Kokkos::RangePolicy<peclet::core::ExecSpace>(0, grid.N),
+      KOKKOS_LAMBDA(const int pi, int& a) {
+        typename Gather::Cell c;
+        Real s[3];
+        a += (g.clipped(pi, c, s) & kIncomplete) ? 1 : 0;
+      },
+      incomplete);
+  return incomplete == 0 ? g : Gather::make(wholeBoxWindow(grid), sdf);
+}
 
 /// Exclusive scan of a per-seed count into offsets (N+1 entries; the last is the total).
 template <class Count, class Off>
@@ -266,7 +277,7 @@ PoreCellsResult<Real> buildPoreCells(const Kokkos::View<Real*, peclet::core::Mem
   Kokkos::View<Real*, MemSpace> noW;
   Kokkos::View<long*, MemSpace> noGid;
   auto grid = buildTessGrid<Real, false>(posFlat, noW, N, L, sw, N, noGid, nullptr);
-  const Gather g = Gather::make(grid, sdf);
+  const Gather g = detail::choosePoreGather<Real, Sdf, MAXP, MAXT>(grid, sdf);
   auto binned = grid.binned;
 
   // Count pass (written at the ORIGINAL seed index, so the scan below is in seed order).
@@ -355,7 +366,7 @@ PoreSectionResult<Real> buildPoreSection(const Kokkos::View<Real*, peclet::core:
   Kokkos::View<Real*, MemSpace> noW;
   Kokkos::View<long*, MemSpace> noGid;
   auto grid = buildTessGrid<Real, false>(posFlat, noW, N, L, sw, N, noGid, nullptr);
-  const Gather g = Gather::make(grid, sdf);
+  const Gather g = detail::choosePoreGather<Real, Sdf, MAXP, MAXT>(grid, sdf);
   auto binned = grid.binned;
   const Real px = point[0], py = point[1], pz = point[2];
   const Real ux = normal[0], uy = normal[1], uz = normal[2];

@@ -33,10 +33,15 @@ void bindTessellation(nb::module_& m) {
       "Instruments and ablation switches of a Tessellation (reached as `t.diagnostics`).")
       .def(
           "build_report", [](TessDiagnostics& d) { return d.t->build_report(); },
-          "Validity counts of the last build: {'buried', 'reach_exceeded', 'empty', 'overflow',\n"
-          "'incomplete'}. 'buried' counts empty power cells and 'empty' zero-volume cells (exact\n"
-          "results); the others are zero for a guaranteed-exact partition (build() already warns,\n"
-          "or raises with strict=True, when they are not) — and 'over_buffer_rebuilds', the number "
+          "Validity counts, each cell as it was last built or repaired: {'buried',\n"
+          "'reach_exceeded', 'empty', 'overflow', 'incomplete'}. 'buried' counts empty power "
+          "cells\n"
+          "and 'empty' zero-volume cells (exact results). 'reach_exceeded' and 'overflow' are "
+          "zero\n"
+          "for a guaranteed-exact partition. 'incomplete' counts the cells that reach beyond the\n"
+          "search window before the clip by the solid; build() and step() warn (build() raises "
+          "with\n"
+          "strict=True) about those that still do after it. 'over_buffer_rebuilds' is the number "
           "of\n"
           "times the build's facet/edge over-buffer estimate was exceeded and the build pass "
           "re-run\n"

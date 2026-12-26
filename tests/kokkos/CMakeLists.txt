@@ -55,6 +55,9 @@ if(PECLET_VORO_BUILD_TESTS)
   # Moved + repaired tessellation, reevalPublish and buildPolyMesh in boxes that are not cubes.
   add_voro_kokkos_test(test_long_box)
 
+  # Boxes with few cells of the search grid on an axis, against the box repeated.
+  add_voro_kokkos_test(test_search_window)
+
   # Rung A3: the facet-edge area-Jacobian CSR the build publishes + the energy layer on it
   # (interface / wall / volume terms, Voronoi + Power chains, the shared seed-foot wall chain):
   # published == reconstruction to round-off, FD-exact gradients incl. weights and a flat wall.

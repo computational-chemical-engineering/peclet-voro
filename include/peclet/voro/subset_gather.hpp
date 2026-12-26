@@ -38,6 +38,21 @@ struct SubsetGatherResult {
       status;  // N : per-cell StatusBit mask (subset entries written)
 };
 
+/// Build the cells of the seeds indices[0..nSubset) (original index); with `onlyIncomplete` those
+/// of them that an earlier launch marked kIncomplete.
+template <class Builder>
+void launchSubsetBuild(const Builder& op, const Kokkos::View<int*, peclet::core::MemSpace>& indices,
+                       int nSubset, bool onlyIncomplete) {
+  Kokkos::parallel_for(
+      "subset.build", Kokkos::RangePolicy<peclet::core::ExecSpace>(0, nSubset),
+      KOKKOS_LAMBDA(const int s) {
+        const int i = indices(s);
+        if (onlyIncomplete && !(op.status(i) & kIncomplete))
+          return;
+        op.buildCell(op.slotOf(i));  // writes its outputs at binned(slot) == i
+      });
+}
+
 /**
  * Gather + clip the `nSubset` cells named by `indices` (original seed indices) off `grid`, writing
  * their topology into the caller's store views and their volume into the result.
@@ -51,6 +66,7 @@ struct SubsetGatherResult {
  * @param withForceGeom  if true also compute the per-facet area/dV/connector (kept for parity with
  *                 the cold build); the facet CSR itself is not published here (the store is).
  * Default false: the store + volume are what Phase-1 needs (geometry is re-derived on reload).
+ * @param wlc  optional cache of the worklist of wholeBoxWindow.
  */
 template <class Real, bool Weighted = false, bool TrackAdj = false, class Sdf = NoSdf>
 SubsetGatherResult<Real> subsetGather(
@@ -64,7 +80,7 @@ SubsetGatherResult<Real> subsetGather(
     bool withForceGeom = false, WallStore<Real> outWall = {},
     Kokkos::View<int*, peclet::core::MemSpace> outNear = {},
     Kokkos::View<int*, peclet::core::MemSpace> outNearCnt = {}, int nearCap = 0,
-    Real nearMargin = Real(0)) {
+    Real nearMargin = Real(0), WorklistCache<Real>* wlc = nullptr) {
   using peclet::core::MemSpace;
   using Exec = peclet::core::ExecSpace;
   using Builder = CellBuilder<Real, Weighted, Sdf, TrackAdj>;
@@ -132,12 +148,11 @@ SubsetGatherResult<Real> subsetGather(
              grid.Lx,
              grid.Ly,
              grid.Lz,
-             grid.minCsz,
+             grid.coverage,
              wMaxAll,
              grid.dimx,
              grid.dimy,
              grid.dimz,
-             grid.sw,
              grid.nOff,
              grid.wlS,
              grid.useMorton,
@@ -173,14 +188,13 @@ SubsetGatherResult<Real> subsetGather(
              /*oMoment2=*/{},
              grid.slotOf};
 
-  auto slotOf = grid.slotOf;
-  auto idx = indices;
-  Kokkos::parallel_for(
-      "subset.build", Kokkos::RangePolicy<Exec>(0, nSubset), KOKKOS_LAMBDA(const int s) {
-        const int i = idx(s);  // original seed index to rebuild
-        op.buildCell(
-            slotOf(i));  // grid-sorted slot of that seed; writes outputs at binned(slot)==i
-      });
+  launchSubsetBuild(op, indices, nSubset, false);
+  // As in the cold build (buildAllCells): the cells for which a cut window is too small.
+  if (grid.windowCut && countStatus(res.status, N, kIncomplete) > 0) {
+    op.setWindow(wholeBoxWindow(grid, wlc));
+    Kokkos::deep_copy(facetCursor, 0);
+    launchSubsetBuild(op, indices, nSubset, true);
+  }
   Kokkos::fence();
   return res;
 }

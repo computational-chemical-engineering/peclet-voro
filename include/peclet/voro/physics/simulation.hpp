@@ -15,8 +15,10 @@
 #ifndef PECLET_VORO_PHYSICS_SIMULATION_HPP
 #define PECLET_VORO_PHYSICS_SIMULATION_HPP
 
+#include <algorithm>
 #include <array>
 #include <Kokkos_Core.hpp>
+#include <utility>
 
 #include "peclet/core/common/view.hpp"
 #include "peclet/voro/physics/euler_pressure.hpp"
@@ -145,7 +147,15 @@ class ExplicitEuler {
   /// The cold build's timing / over-buffer report on stderr (buildTessellation's `profile`).
   void setProfile(bool on) { profile_ = on; }
 
+  /// The most cells that were not certified in one build since the last call.
+  UncertifiedCells takeUncertified() { return std::exchange(uncertified_, UncertifiedCells{}); }
+
  private:
+  void noteUncertified(const UncertifiedCells& u) {
+    uncertified_.reachExceeded = std::max(uncertified_.reachExceeded, u.reachExceeded);
+    uncertified_.uncovered = std::max(uncertified_.uncovered, u.uncovered);
+    uncertified_.overflow = std::max(uncertified_.overflow, u.overflow);
+  }
   void buildAndForce() {
     const Real Larr[3] = {L_[0], L_[1], L_[2]};
     if (useRepair_) {
@@ -165,6 +175,7 @@ class ExplicitEuler {
       } else {
         mt_.step(pos_);
       }
+      noteUncertified(mt_.uncertified());
       view_ = peclet::voro::reevalPublish<Real, kMaxPlanes, kMaxTriangles>(
           mt_.store, pos_, mt_.vol, N_, Larr, mt_.wall, mt_.xRef);
     } else {
@@ -179,6 +190,7 @@ class ExplicitEuler {
           /*outWall=*/{}, /*withAreaGrad=*/false, /*outNear=*/{}, /*outNearCnt=*/{},
           /*nearCap=*/0, /*nearMargin=*/Real(0), /*withWallFD=*/false, /*withMoments=*/false,
           profile_);
+      noteUncertified(countUncertified(res.status, N_));
       view_ = res.view;
     }
     aux_ = peclet::voro::buildAuxMaps(view_);
@@ -194,6 +206,7 @@ class ExplicitEuler {
   std::array<Real, 3> L_{};
   Real pressEq_ = 0, volAvg_ = 0, time_ = 0;
   bool viscous_ = false;
+  UncertifiedCells uncertified_;
   DView pos_, vel_, invMass_, w_, force_, visc_, bulkVisc_;
   DView viscGrad_, viscStress_;  // persistent 9*N viscous scratch (E4)
   peclet::voro::WorklistCache<Real>

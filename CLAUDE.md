@@ -152,9 +152,9 @@ assigning it a layer in the script, or the test fails.
 
 ## Tests vs benchmarks
 
-`tests/kokkos/test_*.cpp` are the 22 device ctests (`add_voro_kokkos_test`); plus
-`bench_dynamic_update_gates`, `test_include_graph` (script) and `test_voro_python`
-(`python/test_voro.py`, needs `PECLET_VORO_BUILD_PYTHON=ON`) = 25.
+`tests/kokkos/test_*.cpp` are the 27 device ctests (`add_voro_kokkos_test`); plus
+`bench_dynamic_update_gates`, `test_include_graph` (script), and `test_voro_python`
+(`python/test_voro.py`) and `test_flow_long_box`, which need `PECLET_VORO_BUILD_PYTHON=ON`, = 31.
 `bench_dynamic_update --gates` (ctest `bench_dynamic_update_gates`) is a real gate — its FP64 binary is
 always built with the tests. Every other `bench_*` (incl. the `_f32` precision variants and Voro++, the
 `bench_convexcell` throughput reference, pinned by commit) is opt-in via `PECLET_VORO_BUILD_BENCHMARKS=ON`

@@ -674,7 +674,9 @@ struct ConvexCell {
   }
 
   /// Largest squared dual-vertex radius over live triangles (drives the security radius).
-  KOKKOS_INLINE_FUNCTION Real maxVertexRsq() const {
+  /// FORCEINLINE here, in collectHorizon and in walkHorizon: in a large translation unit GCC stops
+  /// inlining them, and a cold build takes 5 % longer.
+  KOKKOS_FORCEINLINE_FUNCTION Real maxVertexRsq() const {
     Real m = 0;
     for (int t = 0; t < nt; ++t) {
       if (!alive[t])
@@ -1042,8 +1044,8 @@ struct ConvexCell {
   /// triangle whose sharing triangle survives, into nA/nB; returns their count. A killed triangle
   /// that fails inconsistentFan on one of its horizon edges is kept (it is ON the plane) and the
   /// collection restarts — at most once per killed triangle.
-  KOKKOS_INLINE_FUNCTION int collectHorizon(bool* kill, int pi, unsigned char* nA,
-                                            unsigned char* nB, int& nk) {
+  KOKKOS_FORCEINLINE_FUNCTION int collectHorizon(bool* kill, int pi, unsigned char* nA,
+                                                 unsigned char* nB, int& nk) {
     int nnew = 0;
     bool redo = true;
     while (redo) {
@@ -1084,8 +1086,8 @@ struct ConvexCell {
   /// when no killed triangle has a surviving neighbour). As collectHorizon, a killed triangle that
   /// fails inconsistentFan is kept and the walk restarts. Only the cycle through the first
   /// boundary edge is walked; simpleHorizonCycle checks that it is the whole boundary.
-  KOKKOS_INLINE_FUNCTION int walkHorizon(bool* kill, int pi, int* hA, int* hB, int* hSurv,
-                                         int* hBack, int& nk) {
+  KOKKOS_FORCEINLINE_FUNCTION int walkHorizon(bool* kill, int pi, int* hA, int* hB, int* hSurv,
+                                              int* hBack, int& nk) {
     if constexpr (TrackAdj) {
       int H = 0;
       bool redo = true;

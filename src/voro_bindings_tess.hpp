@@ -150,19 +150,13 @@ class Tess : public peclet::core::python::Releasable {
           mt.rebuild(pos_);
         },
         mt_);
-    auto r = std::visit([](auto& mt) { return mt.report(); }, mt_);
     // Empty power cells (`buried`) are exact results, not validity failures: counted in the
     // report only.
-    if (r.reachExceeded > 0 || r.overflow > 0) {
-      const std::string msg =
-          "peclet.voro: the tessellation is not a guaranteed-exact partition: " +
-          std::to_string(r.reachExceeded) + " cell(s) with a search reach beyond half the box " +
-          "(min-image invalid), " + std::to_string(r.overflow) +
-          " overflowed cell(s). See diagnostics.build_report().";
-      if (strict)
-        throw std::runtime_error(msg);
-      nb::module_::import_("warnings").attr("warn")(msg);
-    }
+    report_uncertified(strict);
+  }
+  /// Warn (raise if `strict`) when the resident cells are not all certified.
+  void report_uncertified(bool strict = false) {
+    reportUncertified(std::visit([](auto& mt) { return mt.uncertified(); }, mt_), strict);
   }
 
   // Incremental repair: update the resident tessellation to new positions (same N) without a full
@@ -186,6 +180,7 @@ class Tess : public peclet::core::python::Releasable {
       wDirty_ = false;
     }
     auto st = std::visit([&](auto& mt) { return mt.step(pos_); }, mt_);
+    report_uncertified();
     return repairStatsDict(st);
   }
 
