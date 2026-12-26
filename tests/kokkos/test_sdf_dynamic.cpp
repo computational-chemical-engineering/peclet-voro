@@ -204,7 +204,8 @@ static CaseResult runCase(const Sdf& sdf, const std::vector<Real>& p0, const std
                 peclet::voro::ConvexCell<Real, 64, 112, false> c;
                 ts.load(i, c, Lx, Ly, Lz);
                 const bool ok = ws.load(i, c, Real(0), Real(0), Real(0));
-                c.reevalGeometry(dPos(3 * i), dPos(3 * i + 1), dPos(3 * i + 2), dPos.data(), Lx);
+                c.reevalGeometry(dPos(3 * i), dPos(3 * i + 1), dPos(3 * i + 2), dPos.data(), Lx, Ly,
+                                 Lz);
                 out(0) = c.volumePerVertex();
                 out(1) = c.np;
                 out(2) = ok ? ws.cnt(i) : -ws.cnt(i);
@@ -236,7 +237,7 @@ static CaseResult runCase(const Sdf& sdf, const std::vector<Real>& p0, const std
             ts.tri = gTri;
             peclet::voro::ConvexCell<Real, 64, 112, false> c;
             ts.load(i, c, L[0], L[1], L[2]);
-            c.reevalGeometry(hp(3 * i), hp(3 * i + 1), hp(3 * i + 2), hp.data(), L[0]);
+            c.reevalGeometry(hp(3 * i), hp(3 * i + 1), hp(3 * i + 2), hp.data(), L[0], L[1], L[2]);
             std::printf("      replay: voronoi cell np=%d nt=%d faces=%d vol=%.3e\n", c.np, c.nt,
                         c.countFaces(), c.volumePerVertex());
             const int removed = c.compactPlanes();

@@ -18,8 +18,8 @@
  * agnostic to which. The repair's already-computed volumes are reused for cellVolume.
  *
  * NOTE (physics still WIP): this is the scaffolding to let the incremental repair feed the physics;
- * the physics wiring/tuning on top is the user's ongoing work. Cubic-box minimal image (L = Lx),
- * matching the repair's reevalGeometry.
+ * the physics wiring/tuning on top is the user's ongoing work. Minimal image with the three box
+ * lengths, as in the repair's reevalGeometry.
  */
 #ifndef PECLET_VORO_REEVAL_TESSELLATION_HPP
 #define PECLET_VORO_REEVAL_TESSELLATION_HPP
@@ -40,7 +40,7 @@ namespace peclet::voro {
 /// Re-evaluate the geometry of every cell in `store` on positions `pos` and publish a
 /// force-geometry TessellationView (facet neighbour / area / dV / connector CSR), reusing `vol` for
 /// the per-cell volume. `MAXP`/`MAXT` are the store's ConvexCell capacities; `N` cells; `L` the
-/// (cubic) box.
+/// periodic box.
 /// `wall` + `xRef` (optional, rung A0): the resident SDF wall planes and the per-cell positions at
 /// which they were saved, so a wall-clipped cell's planes are restored for the seed's current
 /// position before the re-eval (see WallStore). Leave both empty for a wall-free tessellation.
@@ -172,9 +172,9 @@ TessellationView<Real> reevalPublish(const TopologyStore<MAXP, MAXT>& store,
           (void)wPtr;
           if constexpr (Policy::kHasWeightDof)
             c.template reevalGeometry<Policy>(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), Lx,
-                                              wPtr[i], wPtr);
+                                              Ly, Lz, wPtr[i], wPtr);
           else
-            c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), Lx);
+            c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), Lx, Ly, Lz);
           int idx = 0;
           const int b = bs(i);
           int faces[kMaxF];
@@ -193,15 +193,14 @@ TessellationView<Real> reevalPublish(const TopologyStore<MAXP, MAXT>& store,
             conn[2] = Real(2) * c.n[k][2];
             if constexpr (Policy::kHasWeightDof) {
               // Power: the generator connector the radical plane was rebuilt from (the same
-              // cubic min-image as reevalGeometry), not 2·foot; box/wall planes keep 2·foot.
+              // min-image as reevalGeometry), not 2·foot; box/wall planes keep 2·foot.
               const int gk = c.pnbr[k];
               if (gk >= 0) {
-                const Real Lh = Real(0.5) * Lx;
                 Real rx = P(3 * gk) - P(3 * i), ry = P(3 * gk + 1) - P(3 * i + 1),
                      rz = P(3 * gk + 2) - P(3 * i + 2);
-                conn[0] = rx > Lh ? rx - Lx : (rx < -Lh ? rx + Lx : rx);
-                conn[1] = ry > Lh ? ry - Lx : (ry < -Lh ? ry + Lx : ry);
-                conn[2] = rz > Lh ? rz - Lx : (rz < -Lh ? rz + Lx : rz);
+                conn[0] = rx > Lxh ? rx - Lx : (rx < -Lxh ? rx + Lx : rx);
+                conn[1] = ry > Lyh ? ry - Ly : (ry < -Lyh ? ry + Ly : ry);
+                conn[2] = rz > Lzh ? rz - Lz : (rz < -Lzh ? rz + Lz : rz);
               }
               c.facetGeometryFrom(k, conn, area, dv);  // zeros for a degenerate face
             } else {

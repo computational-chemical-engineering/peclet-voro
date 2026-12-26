@@ -112,7 +112,7 @@ KOKKOS_FUNCTION void runCases(R* out) {
     c.clip(r, peclet::voro::Power::offsetFromRel<R>(r, w[0], w[1]), 1);
     out[39] = c.volumePerVertex();  // 0.58
     w[1] = R(0.1025);
-    c.reevalGeometry<peclet::voro::Power>(pos[0], pos[1], pos[2], pos, R(1), w[0], w);
+    c.reevalGeometry<peclet::voro::Power>(pos[0], pos[1], pos[2], pos, R(1), R(1), R(1), w[0], w);
     out[40] = c.volumePerVertex();
     out[41] = c.volume();
     out[43] = c.nn[6];

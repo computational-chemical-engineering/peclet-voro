@@ -410,7 +410,7 @@ struct MovingTessellation {
           if constexpr (Weighted)
             wSelfI = Wt(i);
           c.template reevalGeometry<PlanePolicy>(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), Lx,
-                                                 wSelfI, wPtr);
+                                                 Ly, Lz, wSelfI, wPtr);
           Vv(i) = c.volumePerVertex();
           int partners[32];
           int nP = 0;
@@ -599,7 +599,7 @@ struct MovingTessellation {
           if constexpr (Weighted)
             wSelfI = Wt(i);
           c.template reevalGeometry<PlanePolicy>(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), Lx,
-                                                 wSelfI, wPtr);
+                                                 Ly, Lz, wSelfI, wPtr);
           Vv(i) = c.volumePerVertex();
           int partners[32];
           int nP = 0;
@@ -659,7 +659,8 @@ struct MovingTessellation {
           if constexpr (Weighted)
             wSelfI = Wt(i);
           c.template reevalGeometry<PlanePolicy>(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), Lx,
-                                                 wSelfI, wPtr);  // computePoke4 needs vertices
+                                                 Ly, Lz, wSelfI,
+                                                 wPtr);  // computePoke4 needs vertices
           c.rebuildAdjacency();
           c.computePoke4(&Pk4((size_t)i * MAXT *
                               4));  // the only thing this pass produces (topology unchanged)

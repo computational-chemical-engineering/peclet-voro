@@ -267,7 +267,8 @@ int main(int argc, char** argv) {
                 c.t2[t] = (w >> 16) & 0xff;
                 c.alive[t] = (w >> 24) & 1u;
               }
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               vtmpL(i) = dovol ? c.volume() : c.maxVertexRsq();
             });
         Kokkos::fence();
@@ -290,7 +291,8 @@ int main(int argc, char** argv) {
                 c.t2[t] = (w >> 16) & 0xff;
                 c.alive[t] = (w >> 24) & 1u;
               }
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               vtmpL(i) = c.volume();
             });
         Kokkos::fence();
@@ -314,7 +316,8 @@ int main(int argc, char** argv) {
                     c.t2[t] = (w >> 16) & 0xff;
                     c.alive[t] = (w >> 24) & 1u;
                   }
-                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L,
+                                   L, L);
                   vtmpL(i) = c.volumePerVertex();
                 });
             Kokkos::fence();
@@ -337,7 +340,8 @@ int main(int argc, char** argv) {
                 c.t2[t] = (w >> 16) & 0xff;
                 c.alive[t] = (w >> 24) & 1u;
               }
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               real_t area[CMAXP];
               for (int k = 0; k < np; ++k)
                 area[k] = 0;
@@ -368,7 +372,8 @@ int main(int argc, char** argv) {
                 c.t2[t] = (w >> 16) & 0xff;
                 c.alive[t] = (w >> 24) & 1u;
               }
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               real_t vg = 0, dgx[CMAXP], dgy[CMAXP], dgz[CMAXP];
               for (int k = 0; k < np; ++k)
                 dgx[k] = dgy[k] = dgz[k] = 0;
@@ -399,7 +404,8 @@ int main(int argc, char** argv) {
                 c.t2[t] = (w >> 16) & 0xff;
                 c.alive[t] = (w >> 24) & 1u;
               }
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               real_t vol = 0, area[CMAXP], mx[CMAXP], my[CMAXP], mz[CMAXP];
               for (int k = 0; k < np; ++k)
                 area[k] = mx[k] = my[k] = mz[k] = 0;
@@ -436,7 +442,8 @@ int main(int argc, char** argv) {
                     c.t2[t] = (w >> 16) & 0xff;
                     c.alive[t] = (w >> 24) & 1u;
                   }
-                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L,
+                                   L, L);
                   real_t vol = 0, avx[CMAXP], avy[CMAXP], avz[CMAXP], dgx[CMAXP], dgy[CMAXP],
                          dgz[CMAXP];
                   for (int k = 0; k < np; ++k)
@@ -468,7 +475,8 @@ int main(int argc, char** argv) {
                     c.t2[t] = (w >> 16) & 0xff;
                     c.alive[t] = (w >> 24) & 1u;
                   }
-                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L,
+                                   L, L);
                   real_t vol = 0, area[CMAXP], mx[CMAXP], my[CMAXP], mz[CMAXP];
                   for (int k = 0; k < np; ++k)
                     area[k] = mx[k] = my[k] = mz[k] = 0;
@@ -512,7 +520,8 @@ int main(int argc, char** argv) {
                     c.t2[t] = (w >> 16) & 0xff;
                     c.alive[t] = (w >> 24) & 1u;
                   }
-                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+                  c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L,
+                                   L, L);
                   real_t s = 0;
                   for (int t = 0; t < nt; ++t) {
                     if (!c.alive[t])
@@ -647,7 +656,8 @@ int main(int argc, char** argv) {
         Kokkos::parallel_for(
             "reeval", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(int i) {
               Cell c = cells0L(i);  // copy resident topology
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               volReL(i) = c.volumePerVertex();
             });
         Kokkos::fence();
@@ -672,7 +682,8 @@ int main(int argc, char** argv) {
                 c.t2[t] = (w >> 16) & 0xff;
                 c.alive[t] = (w >> 24) & 1u;
               }
-              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L);
+              c.reevalGeometry(posRaw[3 * i], posRaw[3 * i + 1], posRaw[3 * i + 2], posRaw, L, L,
+                               L);
               volRcL(i) = c.volumePerVertex();
             });
         Kokkos::fence();
@@ -752,7 +763,7 @@ int main(int argc, char** argv) {
                 c.alive[t] = (w >> 24) & 1u;
               }
               const real_t sx = posRaw[3 * i], sy = posRaw[3 * i + 1], sz = posRaw[3 * i + 2];
-              c.reevalGeometry(sx, sy, sz, posRaw, L);
+              c.reevalGeometry(sx, sy, sz, posRaw, L, L, L);
               volRcL(i) = c.volumePerVertex();
               // needs-reclip test: face beyond 2Rmax (lost) OR non-face kNN that actually cuts
               // (gained)
@@ -870,7 +881,7 @@ int main(int argc, char** argv) {
                 c.alive[t] = (w >> 24) & 1u;
               }
               const real_t sx = posRaw[3 * i], sy = posRaw[3 * i + 1], sz = posRaw[3 * i + 2];
-              c.reevalGeometry(sx, sy, sz, posRaw, L);
+              c.reevalGeometry(sx, sy, sz, posRaw, L, L, L);
               volRcL(i) = c.volumePerVertex();
               const real_t Lh = 0.5f * L, rad2 = 4.0f * 1.1f * c.maxVertexRsq();
               auto dist2 = [&](int g) {

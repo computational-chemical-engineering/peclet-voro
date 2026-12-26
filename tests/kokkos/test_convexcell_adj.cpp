@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
         unsigned char poke4[MAXT * 4];
         c.computePoke4(
             poke4);  // build the cert plane set at the BUILD config (then displace + test)
-        c.reevalGeometry(Pd[0], Pd[1], Pd[2], Pd.data(), L);
+        c.reevalGeometry(Pd[0], Pd[1], Pd[2], Pd.data(), L, L, L);
         const real_t tol = 1e-7;
         const bool okB = c.isSelfConsistent(tol);
         const bool okL = c.isLocallyConvex(poke4, tol);

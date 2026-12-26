@@ -432,7 +432,7 @@ PolyMesh<Real> buildPolyMesh(const TopologyStore<MAXP, MAXT>& store,
     const Real sx = ph(3 * i), sy = ph(3 * i + 1), sz = ph(3 * i + 2);
     if (hasWall)
       detail::restoreWallPlanesHost(c, i, ph, xrM, wrecM, wcntM, L);
-    c.reevalGeometry(sx, sy, sz, ph.data(), L[0]);
+    c.reevalGeometry(sx, sy, sz, ph.data(), L[0], L[1], L[2]);
     m.cellVolume[i] = detail::emitCellFaces(c, i, sx, sy, sz, vertexId, m, faces);
   }
   // order: interior faces first

@@ -324,7 +324,7 @@ struct ConvexCell {
   /// position (box planes pnbr<0 are fixed), then every live vertex is recomputed. Correct exactly
   /// when the topology is unchanged (the common case for small per-step displacement); a topology
   /// flip must be detected + repaired separately (Phase 1.5). `pos` is the global seed array (x-
-  /// fastest, 3*N); `L` the periodic box length for min-imaging.
+  /// fastest, 3*N); `Lx, Ly, Lz` the periodic box lengths for min-imaging.
   ///
   /// Policy = Voronoi (default) rebuilds the bisector foot point n = ½r (byte-identical to the
   /// historical path). Policy = Power rebuilds the radical plane {x : r·x <= d},
@@ -332,17 +332,18 @@ struct ConvexCell {
   /// sign between steps changes representation continuously); pass the cell's own weight `wSelf`
   /// and the global `weight` array (indexed by pnbr[k]). `weight` may be null for Voronoi.
   template <class Policy = Voronoi>
-  KOKKOS_INLINE_FUNCTION void reevalGeometry(Real sx, Real sy, Real sz, const Real* pos, Real L,
-                                             Real wSelf = Real(0), const Real* weight = nullptr) {
-    const Real Lh = Real(0.5) * L;
+  KOKKOS_INLINE_FUNCTION void reevalGeometry(Real sx, Real sy, Real sz, const Real* pos, Real Lx,
+                                             Real Ly, Real Lz, Real wSelf = Real(0),
+                                             const Real* weight = nullptr) {
+    const Real Lxh = Real(0.5) * Lx, Lyh = Real(0.5) * Ly, Lzh = Real(0.5) * Lz;
     for (int k = 0; k < np; ++k) {
       if (pnbr[k] < 0)
         continue;  // bounding-box / SDF-wall plane — does not move
       const int g = pnbr[k];
       Real rx = pos[3 * g] - sx, ry = pos[3 * g + 1] - sy, rz = pos[3 * g + 2] - sz;
-      rx = rx > Lh ? rx - L : (rx < -Lh ? rx + L : rx);
-      ry = ry > Lh ? ry - L : (ry < -Lh ? ry + L : ry);
-      rz = rz > Lh ? rz - L : (rz < -Lh ? rz + L : rz);
+      rx = rx > Lxh ? rx - Lx : (rx < -Lxh ? rx + Lx : rx);
+      ry = ry > Lyh ? ry - Ly : (ry < -Lyh ? ry + Ly : ry);
+      rz = rz > Lzh ? rz - Lz : (rz < -Lzh ? rz + Lz : rz);
       if constexpr (Policy::kHasWeightDof) {
         // radical plane {x : r·x <= d}, d = ½(|r|² + w_self − w_nbr). d > 0 (the seed inside):
         // the legacy foot-point expressions verbatim, so nvcc contracts them as before (G6 on

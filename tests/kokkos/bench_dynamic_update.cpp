@@ -370,7 +370,7 @@ static int gate1b_partners(int N, real_t L) {
         "cert", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(int i) {
           Cell c;
           st.load(i, c, L, L, L);
-          c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L);
+          c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L, L, L);
           int partners[32];
           int nP = 0;
           const bool ok = c.isSelfConsistentPartners(tol, partners, 32, nP);
@@ -593,7 +593,7 @@ static int gate2_localcert(int N, real_t L) {
           "g2.poke4", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(int i) {
             AdjCell c;
             st.load(i, c, L, L, L);
-            c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L);
+            c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L, L, L);
             c.rebuildAdjacency();
             c.computePoke4(&Pk4((size_t)i * CMAXT * 4));
           });
@@ -622,7 +622,7 @@ static int gate2_localcert(int N, real_t L) {
           KOKKOS_LAMBDA(int i, long& vv, long& mm, long& fb) {
             AdjCell c;
             st.load(i, c, L, L, L);  // load brings topology; poke4 (built at P0) read by pointer
-            c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L);
+            c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L, L, L);
             const bool okB = c.isSelfConsistent(tl);
             const bool okL = c.isLocallyConvex(&Pk4((size_t)i * CMAXT * 4), tl);
             if (okB && !okL)
@@ -963,7 +963,7 @@ int main(int argc, char** argv) {
             "reeval", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(int i) {
               Cell c;
               st.load(i, c, L, L, L);
-              c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L);
+              c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L, L, L);
               Vv(i) = c.volumePerVertex();
             });
         Kokkos::fence();
@@ -979,7 +979,7 @@ int main(int argc, char** argv) {
             "reevalFlagD2", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(int i) {
               Cell c;
               st.load(i, c, L, L, L);
-              c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L);
+              c.reevalGeometry(P(3 * i), P(3 * i + 1), P(3 * i + 2), P.data(), L, L, L);
               Vv(i) = c.volumePerVertex();
               Fl(i) = c.isSelfConsistent(tol) ? 0 : 1;
             });

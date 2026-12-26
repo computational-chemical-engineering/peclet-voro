@@ -98,7 +98,7 @@ static void replay(const std::vector<Real>& pos, int N, const Real L[3], const S
     ts.tri = gTri;
     Cell c;
     ts.load(i, c, L[0], L[1], L[2]);
-    c.reevalGeometry(seed[0], seed[1], seed[2], pos.data(), L[0]);
+    c.reevalGeometry(seed[0], seed[1], seed[2], pos.data(), L[0], L[1], L[2]);
     Real g[3];
     peclet::voro::sdfGradient<Real>(sdf, seed[0], seed[1], seed[2], g);
     const Real gn = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
