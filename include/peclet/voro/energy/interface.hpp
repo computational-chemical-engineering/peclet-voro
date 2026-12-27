@@ -33,10 +33,13 @@ Real interfaceEnergyForce(const TessellationView<Real>& view,
                           const Kokkos::View<Real*, peclet::core::MemSpace>& weight,
                           const Real L[3], const Kokkos::View<Real*, peclet::core::MemSpace>& force,
                           const Kokkos::View<Real*, peclet::core::MemSpace>& forceW = {},
-                          const Sdf& sdf = Sdf{}) {
+                          const Sdf& sdf = Sdf{}, const OrderedScatter<Real>& scatter = {}) {
   using Exec = peclet::core::ExecSpace;
   const int N = view.numCells();
   const Kokkos::Array<Real, 3> box{L[0], L[1], L[2]};
+  OrderedScatter<Real> out =
+      scatter.active() ? scatter : OrderedScatter<Real>(view, forceW.extent(0) > 0);
+  out.reset(false);
   Real E = 0;
   Kokkos::parallel_reduce(
       "energy.interface", Kokkos::RangePolicy<Exec>(0, N),
@@ -61,19 +64,21 @@ Real interfaceEnergyForce(const TessellationView<Real>& view,
             continue;
           any = true;
           const Real ax = view.area(f, 0), ay = view.area(f, 1), az = view.area(f, 2);
-          acc += sig * Kokkos::sqrt(ax * ax + ay * ay + az * az);
-          for (int e = view.edgeBegin(f); e < view.edgeEnd(f); ++e) {
-            const int p = view.edgePartner(e) - b;
+          const Real e = sig * Kokkos::sqrt(ax * ax + ay * ay + az * az);
+          acc += e;
+          out.recordEnergy(f, e);
+          for (int q = view.edgeBegin(f); q < view.edgeEnd(f); ++q) {
+            const int p = view.edgePartner(q) - b;
             for (int c = 0; c < 3; ++c)
-              gl[3 * p + c] += sig * view.areaGrad(e, c);
+              gl[3 * p + c] += sig * view.areaGrad(q, c);
           }
         }
         if (any)
-          detail::routeCellGradient<Real, Policy>(view, i, gl, nf, pos, weight, box, sdf, force,
-                                                  forceW);
+          detail::routeCellGradient<Real, Policy>(view, i, gl, nf, pos, weight, box, sdf, out);
       },
       E);
-  return E;
+  out.addTo(force, forceW);
+  return out.energy(E);
 }
 
 }  // namespace peclet::voro::energy

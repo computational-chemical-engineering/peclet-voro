@@ -154,7 +154,10 @@ assigning it a layer in the script, or the test fails.
 
 `tests/kokkos/test_*.cpp` are the 27 device ctests (`add_voro_kokkos_test`); plus
 `bench_dynamic_update_gates`, `test_include_graph` (script), and `test_voro_python`
-(`python/test_voro.py`) and `test_flow_long_box`, which need `PECLET_VORO_BUILD_PYTHON=ON`, = 31.
+(`python/test_voro.py`), `test_flow_long_box` and `test_energy_repeat`, which need
+`PECLET_VORO_BUILD_PYTHON=ON`, = 32. An energy term never adds to the force of another cell with an
+atomic: it records in `energy/ordered_scatter.hpp`, which sums in a fixed order (`test_energy_repeat`
+checks that every output is bitwise the same in every run and at every thread count).
 `bench_dynamic_update --gates` (ctest `bench_dynamic_update_gates`) is a real gate — its FP64 binary is
 always built with the tests. Every other `bench_*` (incl. the `_f32` precision variants and Voro++, the
 `bench_convexcell` throughput reference, pinned by commit) is opt-in via `PECLET_VORO_BUILD_BENCHMARKS=ON`

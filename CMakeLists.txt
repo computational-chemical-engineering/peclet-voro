@@ -257,6 +257,12 @@ if(PECLET_VORO_KOKKOS)
                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_flow_long_box.py)
       set_tests_properties(test_flow_long_box PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR};OMP_PROC_BIND=false")
+      # Energies and forces: bitwise equal in repeated calls, processes and thread counts.
+      add_test(NAME test_energy_repeat
+               COMMAND ${Python_EXECUTABLE}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_energy_repeat.py)
+      set_tests_properties(test_energy_repeat PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR};OMP_PROC_BIND=false")
     endif()
   endif()
 endif()

@@ -265,19 +265,20 @@ class Tess : public peclet::core::python::Releasable {
                                                   defaults::kMaxTriangles, Policy>(
               mt.store, pos_, mt.vol, N, Larr, mt.wall, mt.xRef, /*withAreaGrad=*/true,
               /*withMoments=*/lloyd != 0, weight_);
+          const peclet::voro::energy::OrderedScatter<real_t> scatter(view, weighted_);
           if (lloyd != 0)
             eLloyd = peclet::voro::energy::lloydEnergyForce<real_t>(view, pos_, lloyd, force);
           if (facet_tension != 0)
             eTen = peclet::voro::energy::facetTensionEnergyForce<real_t, Policy>(
-                view, facet_tension, pos_, weight_, Larr, force, forceW, mt.sdf);
+                view, facet_tension, pos_, weight_, Larr, force, forceW, mt.sdf, scatter);
           eIf = peclet::voro::energy::interfaceEnergyForce<real_t, Policy>(
-              view, dtype, dten, nT, pos_, weight_, Larr, force, forceW, mt.sdf);
+              view, dtype, dten, nT, pos_, weight_, Larr, force, forceW, mt.sdf, scatter);
           if (dsw.extent(0) > 0)
             eWall = peclet::voro::energy::wallEnergyForce<real_t, Policy>(
-                view, dtype, dsw, mt.sdf, pos_, weight_, Larr, force, forceW);
+                view, dtype, dsw, mt.sdf, pos_, weight_, Larr, force, forceW, scatter);
           if (dde.extent(0) > 0)
-            peclet::voro::energy::volumeGradientForce<real_t, Policy>(view, dde, pos_, weight_,
-                                                                      Larr, force, forceW, mt.sdf);
+            peclet::voro::energy::volumeGradientForce<real_t, Policy>(
+                view, dde, pos_, weight_, Larr, force, forceW, mt.sdf, scatter);
         },
         mt_);
     nb::dict d;

@@ -71,6 +71,7 @@ Real lloydEnergyForce(const TessellationView<Real>& view,
   using Exec = peclet::core::ExecSpace;
   const int N = view.numCells();
   const bool haveM2 = view.hasMoments();
+  Kokkos::View<Real*, peclet::core::MemSpace> energy("lloyd.energy", kRecordEnergy ? N : 0);
   Real E = 0;
   Kokkos::parallel_reduce(
       "energy.lloyd", Kokkos::RangePolicy<Exec>(0, N),
@@ -97,11 +98,13 @@ Real lloydEnergyForce(const TessellationView<Real>& view,
         }
         // gradient: 2 V (x − c) = −2 m  (m = V (c − x))
         for (int c = 0; c < 3; ++c)
-          Kokkos::atomic_add(&force(3 * i + c), Real(-2) * gamma * m[c]);
+          force(3 * i + c) += Real(-2) * gamma * m[c];
         acc += gamma * e;
+        if (kRecordEnergy)
+          energy(i) = gamma * e;
       },
       E);
-  return haveM2 ? E : Real(-1);
+  return haveM2 ? orderedEnergy<Real>(energy, E) : Real(-1);
 }
 
 }  // namespace peclet::voro::energy

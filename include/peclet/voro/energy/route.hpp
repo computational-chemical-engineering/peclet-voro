@@ -6,9 +6,10 @@
  * Given, for cell i, g_k = ∂E/∂n_k for each published facet k (SoA, local facet index), the
  * neighbour facets go through the plane policy's chain (Voronoi: ∓½ g; Power: the radical-plane
  * Jacobians from the current positions + weights) onto the cell's own seed and the neighbour
- * seed (atomic scatter), the SDF wall facets are aggregated and routed through the seed-foot wall
- * chain (energy/wall.hpp) onto the own seed, and the box facets carry no DOF dependence. This is
- * chainToDofs + addSdfWallForce expressed on TessellationView data.
+ * seed (recorded, then summed in a fixed order: ordered_scatter.hpp), the SDF wall facets are
+ * aggregated and routed through the seed-foot wall chain (energy/wall.hpp) onto the own seed, and
+ * the box facets carry no DOF dependence. This is chainToDofs + addSdfWallForce expressed on
+ * TessellationView data.
  */
 #ifndef PECLET_VORO_ENERGY_ROUTE_HPP
 #define PECLET_VORO_ENERGY_ROUTE_HPP
@@ -17,6 +18,7 @@
 #include <type_traits>
 
 #include "peclet/core/common/view.hpp"
+#include "peclet/voro/energy/ordered_scatter.hpp"
 #include "peclet/voro/plane_policy.hpp"
 #include "peclet/voro/sdf.hpp"
 #include "peclet/voro/tessellation_view.hpp"
@@ -28,16 +30,15 @@ namespace detail {
 /// Facets one cell may publish (CellBuilder::MAXF_TMP); bounds the per-thread gradient array.
 constexpr int kMaxLocalFacets = 50;
 
-/// Route cell i's per-facet gradient `gl` (3 per local facet, nf facets) to the DOFs. `pos` /
-/// `weight` / `box` (the three periodic lengths) feed the weighted policy's chain (unused by
-/// Voronoi; pass empty views).
+/// Route cell i's per-facet gradient `gl` (3 per local facet, nf facets) to the DOFs: recorded in
+/// `out`, whose addTo sums them. `pos` / `weight` / `box` (the three periodic lengths) feed the
+/// weighted policy's chain (unused by Voronoi; pass empty views).
 template <class Real, class Policy, class Sdf>
 KOKKOS_INLINE_FUNCTION void routeCellGradient(
     const TessellationView<Real>& view, int i, const Real* gl, int nf,
     const Kokkos::View<Real*, peclet::core::MemSpace>& pos,
     const Kokkos::View<Real*, peclet::core::MemSpace>& weight, const Kokkos::Array<Real, 3>& box,
-    const Sdf& sdf, const Kokkos::View<Real*, peclet::core::MemSpace>& force,
-    const Kokkos::View<Real*, peclet::core::MemSpace>& forceW) {
+    const Sdf& sdf, const OrderedScatter<Real>& out) {
   const int N = view.numCells();
   const int b = view.facetBegin(i);
   Real fSelf[3] = {Real(0), Real(0), Real(0)};
@@ -80,12 +81,7 @@ KOKKOS_INLINE_FUNCTION void routeCellGradient(
     fSelf[1] += fs[1];
     fSelf[2] += fs[2];
     fwSelf += fws;
-    Kokkos::atomic_add(&force(3 * j), fn[0]);
-    Kokkos::atomic_add(&force(3 * j + 1), fn[1]);
-    Kokkos::atomic_add(&force(3 * j + 2), fn[2]);
-    if constexpr (Policy::kHasWeightDof)
-      if (forceW.extent(0) > 0)
-        Kokkos::atomic_add(&forceW(j), fwn);
+    out.toNeighbor(b + k, fn, fwn);
   }
   if constexpr (!std::is_same_v<Sdf, NoSdf>) {
     double fw[3] = {0.0, 0.0, 0.0};
@@ -99,12 +95,7 @@ KOKKOS_INLINE_FUNCTION void routeCellGradient(
   } else {
     (void)sdf;
   }
-  Kokkos::atomic_add(&force(3 * i), fSelf[0]);
-  Kokkos::atomic_add(&force(3 * i + 1), fSelf[1]);
-  Kokkos::atomic_add(&force(3 * i + 2), fSelf[2]);
-  if constexpr (Policy::kHasWeightDof)
-    if (forceW.extent(0) > 0)
-      Kokkos::atomic_add(&forceW(i), fwSelf);
+  out.toSelf(i, fSelf, fwSelf);
 }
 
 }  // namespace detail
