@@ -477,7 +477,8 @@ struct CellBuilder {
         const Real phiC = sdf.eval(pix, piy, piz);
         const Real rad = Kokkos::sqrt(c.maxVertexRsq());
         if (phiC > Real(0) && phiC <= rad + Real(1e-8)) {
-          const Cell unclipped = c;
+          Cell unclipped;
+          unclipped.copyFrom(c);
           clipCellAgainstSdf<Real, kMaxP, kMaxT>(c, seedW, sdf);
           bool hasWall = false;
           for (int k = 0; k < c.np && !hasWall; ++k)

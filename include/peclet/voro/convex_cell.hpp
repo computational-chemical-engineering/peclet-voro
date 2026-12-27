@@ -624,6 +624,38 @@ struct ConvexCell {
     return m / Kokkos::sqrt(l2);
   }
 
+  /// Make this cell a copy of `o`: the planes and triangles in use, not the unused slots. A copy
+  /// of a cell inside a device kernel must be made with this, never with `=` or a copy
+  /// constructor. nvcc 13.5 drops the pair `saved = c; ...; c = saved;` for a large struct: the PTX
+  /// holds neither copy and the restore does nothing, without a warning, at -O3 and also at -O0.
+  /// In a 20-line program 9920 bytes are right and 10000 bytes wrong. ConvexCell<double, 128, 256>
+  /// has 11792 bytes, the production 64/112 has 5456. Guarded by test_wall_clip_capacity.
+  KOKKOS_INLINE_FUNCTION void copyFrom(const ConvexCell& o) {
+    np = o.np;
+    nt = o.nt;
+    overflow = o.overflow;
+    degenerate = o.degenerate;
+    for (int k = 0; k < o.np; ++k) {
+      n[k][0] = o.n[k][0];
+      n[k][1] = o.n[k][1];
+      n[k][2] = o.n[k][2];
+      nn[k] = o.nn[k];
+      pnbr[k] = o.pnbr[k];
+    }
+    for (int t = 0; t < o.nt; ++t) {
+      t0[t] = o.t0[t];
+      t1[t] = o.t1[t];
+      t2[t] = o.t2[t];
+      vx[t] = o.vx[t];
+      vy[t] = o.vy[t];
+      vz[t] = o.vz[t];
+      alive[t] = o.alive[t];
+    }
+    if constexpr (TrackAdj)
+      for (int e = 0; e < 3 * o.nt; ++e)
+        adj[e] = o.adj[e];
+  }
+
   /// Drop every plane (k >= 6) that no LIVE triangle references and renumber the survivors in
   /// place, freeing plane slots. The clip commits every candidate that cut at the time, so a
   /// finished Voronoi cell typically holds 2-3x more committed planes than faces; an SDF wall clip

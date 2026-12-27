@@ -26,7 +26,7 @@ cmake -B build_dev -DPECLET_VORO_KOKKOS=ON -DPECLET_VORO_BUILD_PYTHON=ON \
       -DPECLET_VORO_MPI=ON -DPECLET_VORO_BUILD_TESTS=ON \
       -DCMAKE_PREFIX_PATH="$PWD/../extern/install/host-openmp"    # or nvidia-cuda (nvcc on PATH)
 cmake --build build_dev -j8                          # -> build_dev/peclet/voro/_voro.*.so
-ctest --test-dir build_dev -N                        # 43 = 25 single-rank + 18 MPI (label `mpi`)
+ctest --test-dir build_dev -N                        # 51 = 33 single-rank + 18 MPI (label `mpi`)
 OMP_NUM_THREADS=4 OMP_PROC_BIND=false ctest --test-dir build_dev -LE bench --output-on-failure
 PYTHONPATH=build_dev python python/test_voro.py      # the Python smoke test on its own
 ```
@@ -152,12 +152,14 @@ assigning it a layer in the script, or the test fails.
 
 ## Tests vs benchmarks
 
-`tests/kokkos/test_*.cpp` are the 27 device ctests (`add_voro_kokkos_test`); plus
+`tests/kokkos/test_*.cpp` are the 28 device ctests (`add_voro_kokkos_test`); plus
 `bench_dynamic_update_gates`, `test_include_graph` (script), and `test_voro_python`
 (`python/test_voro.py`), `test_flow_long_box` and `test_energy_repeat`, which need
-`PECLET_VORO_BUILD_PYTHON=ON`, = 32. An energy term never adds to the force of another cell with an
+`PECLET_VORO_BUILD_PYTHON=ON`, = 33. An energy term never adds to the force of another cell with an
 atomic: it records in `energy/ordered_scatter.hpp`, which sums in a fixed order (`test_energy_repeat`
-checks that every output is bitwise the same in every run and at every thread count).
+checks that every output is bitwise the same in every run and at every thread count). A cell is copied
+inside a device kernel with `ConvexCell::copyFrom`, never with `=`: nvcc can drop the `=` copies of a
+struct above about 9.9 KB, silently (`test_wall_clip_capacity` guards the SDF clip at 128/256).
 `bench_dynamic_update --gates` (ctest `bench_dynamic_update_gates`) is a real gate — its FP64 binary is
 always built with the tests. Every other `bench_*` (incl. the `_f32` precision variants and Voro++, the
 `bench_convexcell` throughput reference, pinned by commit) is opt-in via `PECLET_VORO_BUILD_BENCHMARKS=ON`

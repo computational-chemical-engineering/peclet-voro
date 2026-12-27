@@ -106,6 +106,10 @@ if(PECLET_VORO_BUILD_TESTS)
   # first-order.
   add_voro_kokkos_test(test_sdf_policy)
 
+  # The SDF wall clip in a device kernel at the cell capacities 64/112 and 128/256: the same volumes
+  # as on the host (nvcc drops the `=` copies of a cell that large, see ConvexCell::copyFrom).
+  add_voro_kokkos_test(test_wall_clip_capacity)
+
   # Semi-discrete OT volume-control optimiser: Newton on the power weights (L δw = Vset−V) via the core
   # MomentumSolver, driving cells to target volumes (uniform + spatially-graded refinement).
   add_voro_kokkos_test(test_mesh_optimizer)

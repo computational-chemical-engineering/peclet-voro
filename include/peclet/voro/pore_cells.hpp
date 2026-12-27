@@ -18,11 +18,9 @@
  *
  * Capacity: the production 64/112 (kMaxPlanes / kMaxTriangles), the same the cold build clips
  * SDF-walled cells at; a cell that overflows it is skipped and counted (numOverflow). The larger
- * pore capacity (kPoreMaxPlanes / kPoreMaxTriangles = 128/256, the host oracle's) is NOT used
- * here on purpose: measured 2026-09-10 on an RTX 5080, the SDF clip of a 128/256 cell is WRONG
- * on the CUDA backend (every wall cell off by up to 22 % in volume, deterministic; the same
- * kernel at 64/112 matches the host oracle to 6e-11, and 128/256 is exact on OpenMP) — an open
- * CUDA-only defect of clipCellAgainstSdf at that capacity, recorded in the G.7 report.
+ * pore capacity (kPoreMaxPlanes / kPoreMaxTriangles = 128/256, the host oracle's) gives the same
+ * cells on every backend (test_wall_clip_capacity). Up to December 2026 every wall cell was wrong
+ * at 128/256 on CUDA: nvcc drops the `=` copies of a cell that large (ConvexCell::copyFrom).
  *
  * Layer 2 (tessellator + sdf + convex_cell).
  */

@@ -622,7 +622,7 @@ KOKKOS_INLINE_FUNCTION bool clipCellAgainstSdf(ConvexCell<Real, MAXP, MAXT, Trac
   constexpr bool kSagitta = !detail::tangentOnly_v<Sdf>;
   ConvexCell<Real, MAXP, MAXT, TrackAdj> saved;
   if constexpr (kSagitta)
-    saved = c;
+    saved.copyFrom(c);
   int tpPlane[kMaxWallPlanes];
   Real tpSurf[kMaxWallPlanes * 3], tpPv[kMaxWallPlanes * 3], tpOff[kMaxWallPlanes];
   int nTp = 0;
@@ -723,7 +723,7 @@ KOKKOS_INLINE_FUNCTION bool clipCellAgainstSdf(ConvexCell<Real, MAXP, MAXT, Trac
       Real delta[kMaxWallPlanes];
       if (sdfSagittaShifts(c, seed, sdf, tpPlane, tpSurf, nTp, delta) > 0) {
         // second pass: the same planes, in the same order, translated into the solid by δ_k
-        c = saved;
+        c.copyFrom(saved);
         for (int q = 0; q < nTp; ++q) {
           const Real pv2[3] = {tpPv[3 * q], tpPv[3 * q + 1], tpPv[3 * q + 2]};
           c.clip(pv2, tpOff[q] + delta[q], kBoundaryFacet);
@@ -751,7 +751,8 @@ KOKKOS_INLINE_FUNCTION void sdfWallFD(const ConvexCell<Real, MAXP, MAXT, TrackAd
   for (int d = 0; d < 3; ++d) {
     Real vpm[2], apm[2];
     for (int s = 0; s < 2; ++s) {
-      ConvexCell<Real, MAXP, MAXT, TrackAdj> c = unclipped;
+      ConvexCell<Real, MAXP, MAXT, TrackAdj> c;
+      c.copyFrom(unclipped);
       Real sd[3] = {seed[0], seed[1], seed[2]};
       sd[d] += (s == 0 ? h : -h);
       clipCellAgainstSdf<Real, MAXP, MAXT, TrackAdj>(c, sd, sdf);
