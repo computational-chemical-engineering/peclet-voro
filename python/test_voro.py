@@ -425,6 +425,23 @@ def _pore_scene():
     return pos, centers, radii, L
 
 
+def test_optimize_pore_mesh():
+    """peclet.voro.pore_mesh.optimize_pore_mesh on the two-sphere scene (it aborted on a CUDA
+    build: the sphere data is on the device and the assembly read it in a host loop). Eight
+    Gauss-Newton steps bring the largest relative volume error from 2.3 to below 0.05, and the
+    exported cells of the returned seeds have those volumes."""
+    pos, centers, radii, L = _pore_scene()
+    ext, target = (L, L, L), np.ones(len(pos))
+    e0 = voro.pore_mesh.optimize_pore_mesh(pos, target, centers, radii, ext, max_iter=1).max_vol_err
+    r = voro.pore_mesh.optimize_pore_mesh(pos, target, centers, radii, ext, max_iter=8)
+    assert e0 > 1.0 and r.max_vol_err < 0.05, (e0, r.max_vol_err)
+    vol = voro.pore_mesh.sdf_voronoi_cells(r.positions, centers, radii, ext)["volume"]
+    spread = np.abs(vol / vol.mean() - 1.0).max()
+    assert len(vol) == len(pos) and spread < 0.05, (len(vol), spread)
+    print(f"  Pore mesh:    N={len(pos)}  max volume error {e0:.2f} -> {r.max_vol_err:.3f} in 8 steps; "
+          f"exported cells {spread:.3f}")
+
+
 def _check_pore_cells(cells, pos, L, pore_volume, tag):
     """The invariants of a VTK_POLYHEDRON cell list: every face a closed CCW polygon, the faces
     a closed manifold (each edge used exactly twice, once per direction), the seed strictly
@@ -584,5 +601,6 @@ if __name__ == "__main__":
     test_energy_forces()
     test_flow_solver()
     test_redistribute()
+    test_optimize_pore_mesh()
     test_pore_cells()
     print("peclet.voro python smoke test: PASS")

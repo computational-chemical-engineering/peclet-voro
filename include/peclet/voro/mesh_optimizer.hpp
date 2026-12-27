@@ -46,6 +46,33 @@ namespace peclet::voro {
 // peclet::core::solver::GraphAMG).
 enum class Precond { Jacobi, ColoredGS, GraphAMG, SteepestDescent };
 
+namespace detail {
+/// The SDF WALL-FACET term of ∂V_c/∂x_c of every cell (out: 3N, zero for a cell without wall
+/// facets). dV/dn of a facet is its outward area vector, which the tessellator publishes for the
+/// wall facets of its own EXACT clipped cell — no cell rebuild. Sum those into gw = Σ_wall A_k û_k,
+/// then chain through the seed-foot wall model n(x) = −φ∇φ/|∇φ|² (sdf.hpp::sdfWallChain — the
+/// |∇φ|-independent leading term + the φ/|∇φ| curvature term). A device kernel for BOTH volume
+/// optimisers: an SDF provider may hold device Views, so it is never evaluated in a host loop.
+template <class Real, class Sdf>
+void sdfWallSeedGradient(const TessellationView<Real>& view, const Sdf& sdf,
+                         const Kokkos::View<Real*, peclet::core::MemSpace>& pos,
+                         const Kokkos::View<double*, peclet::core::MemSpace>& out) {
+  Kokkos::parallel_for(
+      "mo.wall", Kokkos::RangePolicy<peclet::core::ExecSpace>(0, view.numCells()),
+      KOKKOS_LAMBDA(int c) {
+        double gw[3] = {0.0, 0.0, 0.0};
+        for (int f = view.facetBegin(c); f < view.facetEnd(c); ++f)
+          if (view.facetNbr(f) == kBoundaryFacet)  // SDF cut; box faces are −1, real nbrs ≥ 0
+            for (int d = 0; d < 3; ++d)
+              gw[d] += view.area(f, d);
+        double fw[3] = {0.0, 0.0, 0.0};
+        sdfWallChain<Real>(sdf, pos(3 * c), pos(3 * c + 1), pos(3 * c + 2), gw, fw);
+        for (int d = 0; d < 3; ++d)
+          out(3 * c + d) = fw[d];
+      });
+}
+}  // namespace detail
+
 /**
  * Minimise the DIMENSIONLESS relative volume energy E = Σ (V_i/V_ref,i − 1)² by damped Gauss-Newton
  * over positions (and weights when Weighted). `vsetIn` is the per-cell reference volume V_ref (may
@@ -130,6 +157,7 @@ OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
 
   struct Geo {
     std::vector<double> vol, dvr, area, conn;
+    std::vector<double> wall;  // 3N: the SDF wall term of ∂V_c/∂x_c (empty without an SDF)
     std::vector<int> off, cnt;
     std::vector<peclet::voro::gid_t> nbr;
     double E = 0, maxErr = 0, meanErr = 0;
@@ -150,6 +178,11 @@ OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
     G.off = detail::toHostVecT<int>(res.view.cellFacetOffset);
     G.cnt = detail::toHostVecT<int>(res.view.cellFacetCount);
     G.nbr = detail::toHostVecT<peclet::voro::gid_t>(res.view.facetNeighbor);
+    if constexpr (kHasSdf) {
+      Kokkos::View<double*, MemSpace> dwall("mo.wallG", 3 * N);
+      detail::sdfWallSeedGradient<Real>(res.view, sdf, dpos, dwall);
+      G.wall = detail::toHostVecT<double>(dwall);
+    }
     G.E = G.maxErr = G.meanErr = 0;
     G.nBad = 0;
     for (int i = 0; i < N; ++i) {
@@ -192,31 +225,13 @@ OtResult meshVolumeOptimize(std::vector<Real>& pos, std::vector<Real>& weight,
         sw2 += wgt;
       }
     }
-    // SDF WALL-FACET term of ∂V_c/∂x_c (pore-space meshing). dV/dn for a facet is its outward area
-    // vector, which the tessellator already publishes (facetArea) for the wall facets of its own
-    // EXACT clipped cell — no cell rebuild. Sum those into gw = Σ_wall A_k û_k, then chain through
-    // the seed-foot wall model n_wall(x) = −φ(x)·û, û = ∇φ/|∇φ|: dn = −∇φ (dx·∇φ)/|∇φ|² (+ a
-    // curvature term ∝ ∇²φ for a curved wall). This is exactly addSdfWallForce's Jacobian J_wallᵀ
-    // evaluated at the seed. Added into the own-seed force (sx,sy,sz) so the Gauss-Newton outer
-    // product stays consistent. Guarded to the SDF case (NoSdf has no eval / no wall facets).
+    // SDF wall-facet term (pore-space meshing), evaluated with the build: detail::
+    // sdfWallSeedGradient. Added into the own-seed force so the Gauss-Newton outer product stays
+    // consistent.
     if constexpr (kHasSdf) {
-      // gw = Σ_wall (dV/dn_k) = Σ of the published wall-facet outward area vectors (facetArea).
-      double gw[3] = {0, 0, 0};
-      for (int f = G.off[c]; f < G.off[c] + G.cnt[c] && f < nF; ++f)
-        if (G.nbr[f] == kBoundaryFacet) {  // wall facet (SDF cut); box faces are −1, real nbrs ≥ 0
-          gw[0] += G.area[3 * f];
-          gw[1] += G.area[3 * f + 1];
-          gw[2] += G.area[3 * f + 2];
-        }
-      // Rung A3: the shared seed-foot chain (sdf.hpp::sdfWallChain — foot vector n = −φ∇φ/|∇φ|²,
-      // |∇φ|-independent leading term + the φ/|∇φ| curvature term); same arithmetic as before.
-      {
-        double fw[3] = {0.0, 0.0, 0.0};
-        sdfWallChain<Real>(sdf, pos[3 * c], pos[3 * c + 1], pos[3 * c + 2], gw, fw);
-        sx += fw[0];
-        sy += fw[1];
-        sz += fw[2];
-      }
+      sx += G.wall[3 * c];
+      sy += G.wall[3 * c + 1];
+      sz += G.wall[3 * c + 2];
     }
     st.emplace_back(3 * c, sx);
     st.emplace_back(3 * c + 1, sy);
@@ -885,34 +900,9 @@ OtResult meshVolumeOptimizeDevice(std::vector<Real>& posHost, const std::vector<
     auto vol = res.view.cellVolume;
     auto vs = vset;
 
-    // SDF wall-facet own-seed term (device mirror of the host stencil's wall block): sum the
-    // published wall-facet outward area vectors gw = Σ_wall A_k, then chain through the seed-foot
-    // wall model n(x) = −φ ∇φ/|∇φ|²: leading term −(û·gw)û (|∇φ|-independent) + the φ/|∇φ|
-    // curvature term ∝ ∇²φ. Recomputed each Newton iteration from the CURRENT tessellation.
-    if constexpr (kHasSdfD) {
-      auto area = res.view.facetArea;
-      auto wG = wallG;
-      auto X = dpos;
-      auto sdfD = sdf;
-      Kokkos::parallel_for(
-          "mo.wall", Kokkos::RangePolicy<Exec>(0, N), KOKKOS_LAMBDA(int c) {
-            double gw0 = 0, gw1 = 0, gw2 = 0;
-            for (int f = off(c); f < off(c) + cnt(c); ++f)
-              if ((int)nbr(f) == kBoundaryFacet) {
-                gw0 += area(3 * f);
-                gw1 += area(3 * f + 1);
-                gw2 += area(3 * f + 2);
-              }
-            // Rung A3: the shared seed-foot chain (sdf.hpp::sdfWallChain), same arithmetic.
-            const double gwd[3] = {gw0, gw1, gw2};
-            double fw[3] = {0.0, 0.0, 0.0};
-            sdfWallChain<Real>(sdfD, X(3 * c), X(3 * c + 1), X(3 * c + 2), gwd, fw);
-            const double wx = fw[0], wy = fw[1], wz = fw[2];
-            wG(3 * c) = wx;
-            wG(3 * c + 1) = wy;
-            wG(3 * c + 2) = wz;
-          });
-    }
+    // SDF wall-facet own-seed term, from the CURRENT tessellation of each Newton iteration.
+    if constexpr (kHasSdfD)
+      detail::sdfWallSeedGradient<Real>(res.view, sdf, dpos, wallG);
 
     // gradient g and Gauss-Newton diagonal (device, atomic scatter).
     Kokkos::deep_copy(g, 0.0);
