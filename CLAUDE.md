@@ -186,3 +186,10 @@ plans and benchmark records are in `docs/archive/` (indexed by its README, NOT m
 describe the retired half-edge engine or the `vordyn` module name as current). A new document that
 describes what the code does belongs in `docs/`; a plan or a campaign record belongs in
 `docs/archive/`.
+
+## Code health: run the ratchet before you commit source
+`git fetch && .codehealth/ratchet.sh` (one line; exit 0 = pass). On the files your change touches it fails on a new
+very large ("brain") function, a new file smell, or a rise of the code-health debt in any zone. Repair it in the
+same change (split into named stages; in a kernel move the body whole, never reorder arithmetic). Never suppress,
+never re-baseline, never edit `.codehealth/config.toml` to pass. An exception is an entry in
+`.codehealth/exceptions.toml` in the same change, with its reason and who approved it. Details: `.codehealth/README.md`.
